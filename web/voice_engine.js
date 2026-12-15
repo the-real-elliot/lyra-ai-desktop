@@ -33,6 +33,7 @@ export class LyraVoiceEngine {
     this._utteranceSeq = 0;
     this._isSpeaking = false;
     this._pulseTimer = null;
+    this._bargeHits = 0;
 
     // Mic meter for ring visualization (strictly read-only, never alters speaker audio)
     this._micStream = null;
@@ -59,7 +60,7 @@ export class LyraVoiceEngine {
     let phase = 0;
     this._pulseTimer = setInterval(() => {
       let micRms = 0;
-      if (this._micAnalyser && this._micData && !this._isSpeaking) {
+      if (this._micAnalyser && this._micData) {
         this._micAnalyser.getByteTimeDomainData(this._micData);
         let sum = 0;
         for (let i = 0; i < this._micData.length; i++) {
@@ -67,6 +68,18 @@ export class LyraVoiceEngine {
           sum += n * n;
         }
         micRms = Math.sqrt(sum / this._micData.length);
+        if (this._isSpeaking && this.bargeInEnabled && (this.alwaysListen || this._recActive || this._micStream)) {
+          if (micRms > 0.13) {
+            this._bargeHits += 1;
+            if (this._bargeHits >= 3) {
+              this._bargeHits = 0;
+              this.interruptNow("barge-in");
+              return;
+            }
+          } else {
+            this._bargeHits = 0;
+          }
+        }
       }
       let ttsLvl = 0;
       if (this._isSpeaking) {

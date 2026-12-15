@@ -21,10 +21,28 @@ def _resolve_base_dir() -> Path:
     for candidate in (exe_dir, exe_dir.parent, exe_dir.parent.parent):
         if (candidate / ".env").exists() or (candidate / "data" / "settings.json").exists():
             return candidate
-    known_dev = Path.home() / ".gemini" / "antigravity" / "scratch" / "pc-ai-agent"
-    if (known_dev / ".env").exists():
-        return known_dev
-    return Path.home() / "LyraOS"
+    if exe_dir.name.lower() == "lyra":
+        return exe_dir
+    return exe_dir if (exe_dir / "freellmapi-desktop").exists() else (Path.home() / "LyraOS")
+
+
+def sanitize_workspace_path(raw_ws: str | None, base_dir: Path | None = None) -> str:
+    """Resolve relative workspaces and remap foreign-user Windows profile paths cleanly."""
+    root = base_dir or BASE_DIR
+    default_ws = str(root / "workspace")
+    val = (raw_ws or "").strip()
+    if not val or val in (".", "./workspace", ".\\workspace", "workspace"):
+        return default_ws
+    p = Path(val)
+    if not p.is_absolute():
+        return str((root / p).resolve())
+    parts = p.parts
+    if len(parts) >= 3 and parts[1].lower() == "users":
+        owner = parts[2].lower()
+        current_user = Path.home().name.lower()
+        if owner != current_user:
+            return default_ws
+    return str(p)
 
 
 BASE_DIR = _resolve_base_dir()
@@ -81,7 +99,7 @@ class AgentSettings(BaseModel):
     base_url: str = os.getenv("FREELLM_BASE_URL", "http://127.0.0.1:31415/v1")
     api_key: str = os.getenv("FREELLM_API_KEY", "")
     model: str = os.getenv("FREELLM_MODEL", "auto:reliable")
-    workspace: str = os.getenv("AGENT_WORKSPACE", str(DEFAULT_WORKSPACE))
+    workspace: str = sanitize_workspace_path(os.getenv("AGENT_WORKSPACE", str(DEFAULT_WORKSPACE)))
     authorized_dirs: list[str] = Field(default_factory=list)
     auto_approve: bool = os.getenv("AGENT_AUTO_APPROVE", "true").lower() == "true"
     tool_mode: str = os.getenv("AGENT_TOOL_MODE", "auto")  # auto | native | prompt
@@ -129,6 +147,7 @@ def load_settings() -> AgentSettings:
                 merged["system_prompt"] = PRESET_PROMPTS.get(merged.get("preset", "pc_operator"), PRESET_PROMPTS["pc_operator"])
             if not merged.get("api_key") and defaults.api_key:
                 merged["api_key"] = defaults.api_key
+            merged["workspace"] = sanitize_workspace_path(merged.get("workspace"), BASE_DIR)
             return AgentSettings(**merged)
         except Exception:
             return defaults
@@ -137,6 +156,7 @@ def load_settings() -> AgentSettings:
 
 def save_settings(settings: AgentSettings) -> AgentSettings:
     """Persist settings to data/settings.json."""
+    settings.workspace = sanitize_workspace_path(settings.workspace, BASE_DIR)
     Path(settings.workspace).mkdir(parents=True, exist_ok=True)
     payload = settings.model_dump()
     payload["max_steps_custom"] = True

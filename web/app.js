@@ -183,6 +183,7 @@ function switchView(view) {
   }
   if (view === "settings") {
     loadInstallStatus();
+    loadConnectionsAndSkills();
   }
 }
 
@@ -686,6 +687,9 @@ async function loadAllConfig() {
   const initialQ = chosenLocal || (backendPref && backendPref !== "balanced" ? backendPref : detectRecommendedQuality());
   applyQualityProfile(initialQ, false);
 
+  if ($("#setResponseLength")) $("#setResponseLength").value = pers.response_length || "short";
+  if ($("#setCustomRules")) $("#setCustomRules").value = pers.custom_rules || "";
+
   $$(".mode-chip").forEach((c) => c.classList.toggle("active", c.dataset.mode === (pers.mode || "companion")));
 }
 
@@ -707,19 +711,25 @@ async function saveAllConfig() {
   };
   if ($("#setElApiKey").value.trim()) vPatch.elevenlabs_api_key = $("#setElApiKey").value.trim();
 
+  const pPatch = {
+    response_length: $("#setResponseLength")?.value || "short",
+    custom_rules: $("#setCustomRules")?.value || "",
+  };
+
   const qVal = $("#setQualityProfile").value;
   localStorage.setItem("lyra_quality_chosen", qVal);
 
   await Promise.all([
     apiJson("/api/settings", { method: "POST", body: JSON.stringify(sPatch) }),
     apiJson("/api/voice/config", { method: "POST", body: JSON.stringify(vPatch) }),
+    apiJson("/api/personality", { method: "POST", body: JSON.stringify(pPatch) }),
     apiJson("/api/ui-prefs", { method: "POST", body: JSON.stringify({ graphics_profile: qVal, reduced_motion: qVal === "eco" }) }),
   ]);
 
   $("#setApiKey").value = "";
   $("#setElApiKey").value = "";
-  await loadAllConfig();
-  toast("Configuration saved.");
+  await Promise.all([loadAllConfig(), loadConnectionsAndSkills()]);
+  toast("Configuration & training saved.");
 }
 
 /* ---------- EVENTS & INIT ---------- */
@@ -866,7 +876,32 @@ function bindEvents() {
     $("#leadCompany").value = ""; $("#leadEmail").value = "";
     loadCrmAndGmail();
   };
-  $("#btnConnectGmail").onclick = () => apiJson("/api/gmail/connect", { method: "POST" }).then(loadCrmAndGmail);
+  $("#btnUploadGmailSecret")?.addEventListener("click", () => $("#gmailSecretFile")?.click());
+  $("#gmailSecretFile")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const raw_json = await file.text();
+      await apiJson("/api/gmail/client-secret", { method: "POST", body: JSON.stringify({ raw_json }) });
+      toast("Gmail OAuth secret saved. Click Connect Gmail next!");
+      loadCrmAndGmail();
+      loadConnectionsAndSkills();
+    } catch (err) {
+      toast(`Invalid OAuth JSON: ${err.message}`);
+    } finally {
+      e.target.value = "";
+    }
+  });
+  $("#btnConnectGmail").onclick = async () => {
+    try {
+      const res = await apiJson("/api/gmail/connect", { method: "POST" });
+      if (res && res.ok === false && res.error) toast(res.error);
+      await loadCrmAndGmail();
+      await loadConnectionsAndSkills();
+    } catch (err) {
+      toast(`Gmail error: ${err.message}`);
+    }
+  };
   $("#btnSendGmail").onclick = async () => {
     const to = $("#gmailTo").value.trim();
     if (to && confirm(`Send email to ${to}?`)) {
@@ -877,9 +912,11 @@ function bindEvents() {
 
   $("#btnSaveSettings").onclick = saveAllConfig;
   bindInstallerButtons();
+  bindConnectionsAndWindowControls();
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") stopActiveRun(true);
+    else if (e.key === "F11") { e.preventDefault(); toggleFullscreenMode(); }
     else if (e.altKey && e.code === "Space") { e.preventDefault(); voice.startSingleListening(); }
   });
 }
@@ -900,8 +937,133 @@ async function init() {
   buildWaveDots();
   bindEvents();
   startClock();
-  await Promise.all([loadAllConfig(), loadSessions(), checkHealth(), loadInstallStatus()]);
+  await Promise.all([loadAllConfig(), loadSessions(), checkHealth(), loadInstallStatus(), loadConnectionsAndSkills()]);
   setInterval(checkHealth, 30000);
+}
+
+function toggleFullscreenMode() {
+  if (window.pywebview?.api?.toggle_fullscreen) {
+    window.pywebview.api.toggle_fullscreen().catch(() => {});
+    return;
+  }
+  if (!document.fullscreenElement) {
+    document.documentElement.requestFullscreen?.().catch(() => {});
+  } else {
+    document.exitFullscreen?.().catch(() => {});
+  }
+}
+
+function syncDesktopBridgeState() {
+  const isDesk = Boolean(window.pywebview?.api);
+  document.body.classList.toggle("desktop-app", isDesk);
+}
+
+async function loadConnectionsAndSkills() {
+  try {
+    const [connRes, skRes] = await Promise.all([
+      apiJson("/api/connections"),
+      apiJson("/api/skills"),
+    ]);
+    const conns = connRes.connections || {};
+    const grid = $("#connectionsGrid");
+    if (grid) {
+      grid.innerHTML = "";
+      const items = [
+        ["freellmapi", conns.freellmapi, conns.freellmapi?.connected ? `${conns.freellmapi.models_count} models · ${conns.freellmapi.base_url}` : `${conns.freellmapi?.base_url || "Offline"} (Click Launch FreeLLMAPI)`],
+        ["elevenlabs", conns.elevenlabs, `${conns.elevenlabs?.voice_name || "Default"} (${conns.elevenlabs?.model_id || "flash"})`],
+        ["gmail", conns.gmail, conns.gmail?.connected ? conns.gmail.email : (conns.gmail?.has_client_secret ? "OAuth JSON loaded — connect in Notes" : "Upload OAuth JSON in Notes -> CRM & Gmail")],
+        ["browser", conns.browser, conns.browser?.chromium_path ? "Chromium Inspector ready" : "Playwright fallback ready"],
+        ["windows_desktop", conns.windows_desktop, conns.windows_desktop?.workspace || "Dynamic user workspace"],
+      ];
+      for (const [, info, sub] of items) {
+        if (!info) continue;
+        const row = document.createElement("div");
+        row.className = "conn-row";
+        const left = document.createElement("div");
+        const title = document.createElement("strong");
+        title.textContent = info.name;
+        const detail = document.createElement("small");
+        detail.textContent = sub;
+        left.append(title, detail);
+        const pill = document.createElement("span");
+        pill.className = `tag-pill${info.connected ? " live" : ""}`;
+        pill.textContent = info.connected ? "Connected" : "Standby";
+        row.append(left, pill);
+        grid.appendChild(row);
+      }
+    }
+
+    const skWrap = $("#skillsToggleList");
+    if (skWrap) {
+      skWrap.innerHTML = "";
+      for (const sk of skRes.skills || []) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `skill-pill${sk.enabled ? " active" : ""}`;
+        btn.textContent = sk.name;
+        btn.title = sk.description || "";
+        btn.onclick = async () => {
+          const nextState = !btn.classList.contains("active");
+          await apiJson(`/api/skills/${encodeURIComponent(sk.id)}`, {
+            method: "POST",
+            body: JSON.stringify({ enabled: nextState }),
+          });
+          btn.classList.toggle("active", nextState);
+          toast(`${sk.name}: ${nextState ? "Enabled" : "Muted"}`);
+        };
+        skWrap.appendChild(btn);
+      }
+    }
+  } catch {}
+}
+
+function bindConnectionsAndWindowControls() {
+  syncDesktopBridgeState();
+  window.addEventListener("pywebviewready", syncDesktopBridgeState);
+
+  $("#btnWinMin")?.addEventListener("click", () => window.pywebview?.api?.minimize?.());
+  $("#btnWinMax")?.addEventListener("click", () => window.pywebview?.api?.toggle_maximize?.());
+  $("#btnWinFullscreen")?.addEventListener("click", toggleFullscreenMode);
+  $("#btnWinClose")?.addEventListener("click", () => window.pywebview?.api?.close?.());
+
+  $("#hudTopbar")?.addEventListener("dblclick", (e) => {
+    if (e.target.closest("button, input, select, .online-pill, .quality-switch")) return;
+    if (window.pywebview?.api?.toggle_maximize) {
+      window.pywebview.api.toggle_maximize().catch(() => {});
+    } else {
+      toggleFullscreenMode();
+    }
+  });
+
+  $("#btnRefreshConnections")?.addEventListener("click", () => {
+    loadConnectionsAndSkills();
+    checkHealth();
+    toast("Connections refreshed.");
+  });
+
+  $("#btnSetupFreellmapi")?.addEventListener("click", async () => {
+    try {
+      const res = await apiJson("/api/connections/freellmapi/launch", { method: "POST" });
+      toast(res.message || "Starting FreeLLMAPI...");
+      setTimeout(() => { checkHealth(); loadConnectionsAndSkills(); }, 3500);
+    } catch (e) {
+      toast(`FreeLLMAPI setup error: ${e.message}`);
+    }
+  });
+
+  $("#btnRunEvalCheck")?.addEventListener("click", async () => {
+    try {
+      const ev = await apiJson("/api/evals/run");
+      const badge = $("#evalScoreBadge");
+      if (badge) {
+        badge.textContent = ev.all_offline_checks_passed ? "Eval: PASS" : "Eval: CHECK";
+        badge.classList.toggle("live", Boolean(ev.all_offline_checks_passed));
+      }
+      toast(ev.all_offline_checks_passed ? "All AI evaluation checks passed!" : "Eval finished with warnings.");
+    } catch (e) {
+      toast(`Eval failed: ${e.message}`);
+    }
+  });
 }
 
 async function loadInstallStatus() {

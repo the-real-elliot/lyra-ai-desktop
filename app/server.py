@@ -788,10 +788,14 @@ async def api_media_control(req: MediaControlRequest) -> dict[str, Any]:
 @app.post("/api/apps/open")
 async def api_open_desktop_app(req: LaunchAppRequest) -> dict[str, Any]:
     allowed = {
+        "code": "code",
         "vscode": "code",
         "explorer": "explorer.exe",
         "notepad": "notepad.exe",
         "terminal": "wt.exe",
+        "powershell": "powershell.exe",
+        "cmd": "cmd.exe",
+        "chrome": "chrome",
         "browser": "https://www.google.com",
     }
     target = allowed.get(req.target.lower().strip())
@@ -843,3 +847,74 @@ async def api_uninstall_pc() -> dict[str, Any]:
     res = await asyncio.to_thread(uninstall_from_windows)
     log_audit("user", "uninstall_pc", "LYRA.lnk", "ok")
     return res
+
+
+# --- Unified Connections Hub & AI Readiness ---
+@app.get("/api/connections")
+async def api_connections_status() -> dict[str, Any]:
+    from app.browser_inspector import browser_state
+    from app.voice_service import public_voice_config
+
+    settings = load_settings()
+    gw, gmail, bstate, inst = await asyncio.gather(
+        check_gateway_health(settings),
+        asyncio.to_thread(gmail_status),
+        asyncio.to_thread(browser_state),
+        asyncio.to_thread(get_install_status),
+    )
+    vcfg = public_voice_config()
+    return {
+        "ok": True,
+        "connections": {
+            "freellmapi": {
+                "name": "FreeLLMAPI Gateway",
+                "connected": bool(gw.get("connected")),
+                "base_url": settings.base_url,
+                "model": settings.model,
+                "models_count": len(gw.get("models") or []),
+                "has_key": bool(settings.api_key),
+            },
+            "elevenlabs": {
+                "name": "ElevenLabs Voice",
+                "connected": bool(vcfg.get("has_elevenlabs_key")),
+                "voice_id": vcfg.get("elevenlabs_voice_id", ""),
+                "voice_name": vcfg.get("elevenlabs_voice_name", ""),
+                "model_id": vcfg.get("elevenlabs_model_id", ""),
+                "last_status": vcfg.get("last_voice_status") or {},
+            },
+            "gmail": {
+                "name": "Gmail OAuth",
+                "connected": bool(gmail.get("connected")),
+                "has_client_secret": bool(gmail.get("has_client_secret")),
+                "email": gmail.get("email", ""),
+            },
+            "browser": {
+                "name": "Chromium Inspector",
+                "connected": bool(bstate.get("chromium_path") or bstate.get("active")),
+                "chromium_path": bstate.get("chromium_path", ""),
+                "active": bool(bstate.get("active")),
+            },
+            "windows_desktop": {
+                "name": "Windows Desktop & Workspace",
+                "connected": bool(inst.get("installed") or inst.get("desktop_shortcut_exists")),
+                "workspace": settings.workspace,
+                "install_dir": inst.get("install_dir", ""),
+                "desktop_shortcut_exists": bool(inst.get("desktop_shortcut_exists")),
+            },
+        },
+    }
+
+
+@app.post("/api/connections/freellmapi/launch")
+async def api_launch_freellmapi() -> dict[str, Any]:
+    script = BASE_DIR / "setup_freellmapi.ps1"
+    if not script.exists():
+        script = RESOURCE_DIR / "setup_freellmapi.ps1"
+    if not script.exists():
+        raise HTTPException(status_code=404, detail="setup_freellmapi.ps1 not found")
+    subprocess.Popen(
+        ["powershell.exe", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+    )
+    log_audit("user", "launch_freellmapi", str(script), "ok")
+    return {"ok": True, "message": "Launching / installing FreeLLMAPI Desktop gateway..."}

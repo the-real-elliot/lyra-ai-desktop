@@ -11,16 +11,16 @@
   <div class="ambient-void" aria-hidden="true"></div>
 
   <div class="hud-shell">
-    <!-- TOP BAR -->
-    <header class="hud-topbar">
-      <div class="top-left">
-        <div class="logo-block">
-          <div class="logo-text">L Y R A</div>
-          <div class="logo-sub">YOUR AI ASSISTANT</div>
+    <!-- TOP BAR (draggable desktop region + window controls) -->
+    <header class="hud-topbar pywebview-drag-region" id="hudTopbar">
+      <div class="top-left pywebview-drag-region">
+        <div class="logo-block pywebview-drag-region">
+          <div class="logo-text pywebview-drag-region">L Y R A</div>
+          <div class="logo-sub pywebview-drag-region">YOUR AI ASSISTANT</div>
         </div>
-        <div class="tagline-stack">
-          <span>ALWAYS LISTENING</span>
-          <span>ALWAYS WITH YOU</span>
+        <div class="tagline-stack pywebview-drag-region">
+          <span class="pywebview-drag-region">ALWAYS LISTENING</span>
+          <span class="pywebview-drag-region">ALWAYS WITH YOU</span>
         </div>
         <div class="online-pill" id="gatewayPill">
           <span class="dot"></span>
@@ -28,16 +28,18 @@
         </div>
       </div>
 
-      <div class="top-right">
+      <div class="top-drag-spacer pywebview-drag-region" id="topDragSpacer" title="Drag window · Double-click to Maximize"></div>
+
+      <div class="top-right pywebview-drag-region">
         <div class="quality-switch" title="Adaptive Rendering Quality">
           <button class="q-btn" data-q-btn="eco">ECO</button>
           <button class="q-btn active" data-q-btn="balanced">BALANCED</button>
           <button class="q-btn" data-q-btn="high">HIGH</button>
         </div>
 
-        <div class="clock-block">
-          <div class="date-label" id="topDate">MON, 15 DEC 2026</div>
-          <div class="time-label" id="topClock">19:15</div>
+        <div class="clock-block pywebview-drag-region">
+          <div class="date-label pywebview-drag-region" id="topDate">MON, 15 DEC 2026</div>
+          <div class="time-label pywebview-drag-region" id="topClock">19:15</div>
         </div>
 
         <button class="voice-mode-btn" id="btnVoiceModeTop" title="Toggle Always-Listening Voice Mode">
@@ -45,6 +47,21 @@
           <span id="voiceStatusBadge">VOICE MODE : STANDBY</span>
         </button>
         <button class="stop-mini-btn" id="btnEmergencyStop" title="Stop Voice & Active Task (Esc)">STOP</button>
+
+        <div class="win-ctrls" aria-label="Window Controls">
+          <button class="win-btn desktop-only-btn" id="btnWinMin" title="Minimize Window" aria-label="Minimize">
+            <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+          </button>
+          <button class="win-btn desktop-only-btn" id="btnWinMax" title="Maximize / Restore Window" aria-label="Maximize">
+            <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>
+          </button>
+          <button class="win-btn" id="btnWinFullscreen" title="Toggle Fullscreen (F11)" aria-label="Fullscreen">
+            <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+          </button>
+          <button class="win-btn close-btn desktop-only-btn" id="btnWinClose" title="Close LYRA Desktop" aria-label="Close">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
       </div>
     </header>
 
@@ -151,9 +168,15 @@
               <select id="chatSessionSelect" class="hud-select"></select>
               <select id="chatAgentRole" class="hud-select">
                 <option value="orchestrator">Lyra Auto</option>
-                <option value="software_engineer">Engineer</option>
-                <option value="website_architect">Web Architect</option>
+                <option value="senior_engineer">Senior Engineer</option>
+                <option value="ui_ux_designer">UI/UX Designer</option>
+                <option value="frontend_dev">Frontend &amp; Motion</option>
+                <option value="backend_dev">Backend &amp; API</option>
+                <option value="qa_engineer">QA Verifier</option>
+                <option value="research_agent">Researcher</option>
                 <option value="business_dev">BizDev</option>
+                <option value="browser_agent">Browser Operator</option>
+                <option value="project_manager">Project Manager</option>
               </select>
             </div>
           </div>
@@ -396,7 +419,9 @@
                   <input id="gmailTo" placeholder="to@company.com" />
                   <input id="gmailSubject" placeholder="Subject" />
                   <textarea id="gmailBody" rows="3" placeholder="Message..."></textarea>
-                  <div class="row-gap">
+                  <div class="row-gap wrap">
+                    <input type="file" id="gmailSecretFile" accept=".json,application/json" hidden />
+                    <button class="mini-btn" id="btnUploadGmailSecret">Upload OAuth JSON</button>
                     <button class="mini-btn" id="btnConnectGmail">Connect Gmail</button>
                     <button class="pill-send-btn" id="btnSendGmail">Send (Approval)</button>
                   </div>
@@ -438,7 +463,7 @@
                     <option value="eleven_multilingual_v2">eleven_multilingual_v2 (High Fidelity)</option>
                   </select>
                 </label>
-                <label>ElevenLabs API Key (saved: <span id="elMaskedKeyLabel">not set</span>)
+                <label><span class="lbl-inline">ElevenLabs API Key (saved: <span id="elMaskedKeyLabel">not set</span>)</span>
                   <input id="setElApiKey" type="password" placeholder="Leave blank to keep existing key" />
                 </label>
                 <label>Adaptive Visual Quality Profile
@@ -456,7 +481,7 @@
               <div class="form-col">
                 <label>API Endpoint URL <input id="setBaseUrl" /></label>
                 <label>Model Router <input id="setModel" /></label>
-                <label>Update API Key (saved: <span id="maskedKeyLabel">...</span>)
+                <label><span class="lbl-inline">Update API Key (saved: <span id="maskedKeyLabel">...</span>)</span>
                   <input id="setApiKey" type="password" placeholder="Leave blank to keep existing key" />
                 </label>
                 <div class="row-gap">
@@ -464,6 +489,49 @@
                   <label style="width:108px">Max Steps (0=∞) <input id="setMaxSteps" type="number" min="0" value="0" /></label>
                   <label style="width:124px">Max Tokens/Turn <input id="setMaxTokens" type="number" min="1024" max="131072" step="1024" value="16384" /></label>
                 </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="two-col" style="margin-top:12px">
+            <div class="inner-card">
+              <div class="panel-head" style="margin-bottom:8px;padding-bottom:8px">
+                <div>
+                  <h3 style="margin:0">Connected Services &amp; Gateways</h3>
+                  <p class="sub">Real-time status across model router, voice, Gmail, browser &amp; OS.</p>
+                </div>
+                <div class="row-gap">
+                  <button class="mini-btn" id="btnSetupFreellmapi">Launch FreeLLMAPI</button>
+                  <button class="mini-btn" id="btnRefreshConnections">Refresh</button>
+                </div>
+              </div>
+              <div class="conn-grid" id="connectionsGrid"></div>
+            </div>
+
+            <div class="inner-card">
+              <div class="panel-head" style="margin-bottom:8px;padding-bottom:8px">
+                <div>
+                  <h3 style="margin:0">AI Training, Behavior &amp; Active Skills</h3>
+                  <p class="sub">Customize LYRA's instructions, skills &amp; inspect readiness score.</p>
+                </div>
+                <span class="tag-pill" id="evalScoreBadge">Eval: --</span>
+              </div>
+              <div class="form-col">
+                <div class="row-gap">
+                  <label style="flex:1">Conversation Reply Style
+                    <select id="setResponseLength">
+                      <option value="short">Short (1–2 sentences chat · Unlimited code)</option>
+                      <option value="balanced">Balanced (Concise clarity)</option>
+                      <option value="detailed">Detailed (Full walkthroughs)</option>
+                      <option value="technical">Technical (Engineering dense)</option>
+                    </select>
+                  </label>
+                  <button class="mini-btn" id="btnRunEvalCheck" style="align-self:flex-end">Run AI Eval</button>
+                </div>
+                <label>Custom Training Rules &amp; Preferences
+                  <textarea id="setCustomRules" rows="2" placeholder="e.g. Always use TypeScript + Tailwind v4, concise status updates, verify every page with browser_inspect..."></textarea>
+                </label>
+                <div class="skills-chips" id="skillsToggleList"></div>
               </div>
             </div>
           </div>

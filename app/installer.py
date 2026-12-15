@@ -97,12 +97,17 @@ exit /b 0
 
 #__LYRA_PS_START__
 $ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$RepoBase = "__REPO_BASE__"
 $RepoZip = "__REPO_ZIP__"
+$SetupExeUrl = "$RepoBase/releases/latest/download/LYRA_Setup.exe"
+$BatDir = if ($env:__LYRA_BAT) { Split-Path -Parent $env:__LYRA_BAT } else { (Get-Location).Path }
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\LYRA"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
 function Resolve-LocalSource {
     $candidates = @(
+        $BatDir,
         (Get-Location).Path,
         (Join-Path $env:USERPROFILE ".gemini\antigravity\scratch\pc-ai-agent")
     )
@@ -129,10 +134,14 @@ $TargetExe = $null
 $WorkingDir = $InstallDir
 $LaunchArgs = ""
 
-$BundledExe = if ($LocalSrc) { Join-Path $LocalSrc "dist\Lyra.exe" } else { Join-Path (Get-Location).Path "Lyra.exe" }
+$BundledExe = if ($LocalSrc) { Join-Path $LocalSrc "dist\Lyra.exe" } else { Join-Path $BatDir "Lyra.exe" }
 if ($BundledExe -and (Test-Path $BundledExe)) {
     Write-Host "[1/4] Installing standalone Lyra.exe to $InstallDir..." -ForegroundColor Cyan
     Copy-Item -Path $BundledExe -Destination (Join-Path $InstallDir "Lyra.exe") -Force
+    $DataDir = Join-Path $InstallDir "data"
+    New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+    $SetupPs = if ($LocalSrc) { Join-Path $LocalSrc "setup_freellmapi.ps1" } else { Join-Path $BatDir "setup_freellmapi.ps1" }
+    if (Test-Path $SetupPs) { Copy-Item $SetupPs (Join-Path $InstallDir "setup_freellmapi.ps1") -Force }
     $TargetExe = Join-Path $InstallDir "Lyra.exe"
     $WorkingDir = $InstallDir
 } elseif ($LocalSrc -and (Test-Path (Join-Path $LocalSrc ".venv\Scripts\pythonw.exe"))) {
@@ -141,8 +150,21 @@ if ($BundledExe -and (Test-Path $BundledExe)) {
     $LaunchArgs = "`"$LocalSrc\launch_desktop.py`""
     $WorkingDir = $LocalSrc
 } else {
+    $PyCmd = Find-Python
+    if (-not $PyCmd -and -not $env:LYRA_FORCE_SOURCE) {
+        try {
+            Write-Host "[1/4] Downloading 1-click LYRA_Setup.exe from GitHub Releases..." -ForegroundColor Cyan
+            $SetupTmp = Join-Path $InstallDir "LYRA_Setup.exe"
+            Invoke-WebRequest -Uri $SetupExeUrl -OutFile $SetupTmp -UseBasicParsing
+            Start-Process -FilePath $SetupTmp -Wait
+            Remove-Item $SetupTmp -Force -ErrorAction SilentlyContinue
+            exit 0
+        } catch {
+            Write-Host "[*] Setup.exe fallback to source install..." -ForegroundColor Yellow
+        }
+    }
     $AppSrc = Join-Path $InstallDir "app"
-    Write-Host "[1/4] Downloading latest LYRA release from GitHub..." -ForegroundColor Cyan
+    Write-Host "[1/4] Downloading latest LYRA source from GitHub..." -ForegroundColor Cyan
     $ZipFile = Join-Path $InstallDir "lyra_release.zip"
     $ExtractTmp = Join-Path $InstallDir "_extract_tmp"
     if (Test-Path $ExtractTmp) { Remove-Item $ExtractTmp -Recurse -Force }
@@ -159,7 +181,6 @@ if ($BundledExe -and (Test-Path $BundledExe)) {
     }
     Remove-Item $ExtractTmp -Recurse -Force -ErrorAction SilentlyContinue
 
-    $PyCmd = Find-Python
     if (-not $PyCmd) {
         $Winget = Get-Command winget -ErrorAction SilentlyContinue
         if ($Winget) {
@@ -169,7 +190,7 @@ if ($BundledExe -and (Test-Path $BundledExe)) {
             $PyCmd = Find-Python
         }
     }
-    if (-not $PyCmd) { throw "Python 3.11+ is required. Install Python from python.org and re-run." }
+    if (-not $PyCmd) { throw "Python 3.11+ is required (or download LYRA_Setup.exe directly from GitHub Releases)." }
 
     $VenvDir = Join-Path $AppSrc ".venv"
     if (-not (Test-Path (Join-Path $VenvDir "Scripts\python.exe"))) {
@@ -189,6 +210,10 @@ if ($BundledExe -and (Test-Path $BundledExe)) {
         if ((Test-Path $srcEx) -and (-not (Test-Path $dstCfg))) {
             Copy-Item $srcEx $dstCfg -Force
         }
+    }
+    $SetupScript = Join-Path $AppSrc "setup_freellmapi.ps1"
+    if (Test-Path $SetupScript) {
+        powershell -NoProfile -ExecutionPolicy Bypass -File $SetupScript
     }
 
     $TargetExe = Join-Path $VenvDir "Scripts\pythonw.exe"
@@ -250,7 +275,9 @@ if ($LaunchArgs) {
     Start-Process -FilePath $TargetExe -WorkingDirectory $WorkingDir
 }
 '''
-    return tpl.replace("__REPO_ZIP__", f"{repo_url.rstrip('/')}/archive/refs/heads/main.zip")
+    return tpl.replace("__REPO_BASE__", repo_url.rstrip("/")).replace(
+        "__REPO_ZIP__", f"{repo_url.rstrip('/')}/archive/refs/heads/main.zip"
+    )
 
 
 def sync_installer_file(dest_dir: Path | None = None) -> Path:
@@ -348,6 +375,25 @@ def install_on_windows(
             except PermissionError:
                 if not installed_exe.exists():
                     raise
+        inst_data = install_dir / "data"
+        inst_data.mkdir(parents=True, exist_ok=True)
+        setup_ps = BASE_DIR / "setup_freellmapi.ps1"
+        if setup_ps.exists():
+            shutil.copy2(setup_ps, install_dir / "setup_freellmapi.ps1")
+        for cfg_name in ("settings.json", "voice_config.json"):
+            src_cfg = BASE_DIR / "data" / cfg_name
+            dst_cfg = inst_data / cfg_name
+            if src_cfg.exists() and not dst_cfg.exists():
+                if cfg_name == "settings.json":
+                    import json as _json
+                    try:
+                        parsed = _json.loads(src_cfg.read_text(encoding="utf-8"))
+                        parsed["workspace"] = "./workspace"
+                        dst_cfg.write_text(_json.dumps(parsed, indent=2), encoding="utf-8")
+                    except Exception:
+                        shutil.copy2(src_cfg, dst_cfg)
+                else:
+                    shutil.copy2(src_cfg, dst_cfg)
         target_exe = str(installed_exe)
         work_dir = str(install_dir)
     elif venv_pyw.exists() and (BASE_DIR / "launch_desktop.py").exists():

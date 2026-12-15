@@ -59,8 +59,23 @@ html, body {
   align-items: center;
   justify-content: space-between;
   padding: 0 6px;
+  gap: 12px;
+  user-select: none;
 }
-.top-left, .top-right { display: flex; align-items: center; gap: 16px; }
+.top-left, .top-right { display: flex; align-items: center; gap: 12px; }
+.top-drag-spacer { flex: 1; height: 42px; min-width: 24px; cursor: grab; }
+.pywebview-drag-region { -webkit-app-region: drag; }
+.win-ctrls { display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; }
+.win-btn {
+  width: 28px; height: 28px; border-radius: 7px;
+  background: var(--graphite); border: 1px solid var(--border);
+  color: var(--silver); display: grid; place-items: center; cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.win-btn svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.win-btn:hover { border-color: var(--border-champagne); color: var(--pearl); background: var(--bar-active); }
+.win-btn.close-btn:hover { border-color: rgba(209, 122, 122, 0.55); background: rgba(209, 122, 122, 0.16); color: #f6c9c9; }
+body:not(.desktop-app) .desktop-only-btn { display: none; }
 
 .logo-text {
   font-size: 19px;
@@ -664,3 +679,22 @@ kbd {
 
 ::-webkit-scrollbar { width: 5px; height: 5px; }
 ::-webkit-scrollbar-thumb { background: rgba(203, 179, 138, 0.25); border-radius: 99px; }
+
+.lbl-inline { display: inline; }
+.conn-grid { display: flex; flex-direction: column; gap: 6px; }
+.conn-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 7px 10px; border-radius: 8px;
+  border: 1px solid var(--border); background: rgba(255, 255, 255, 0.02);
+  font-size: 11.5px;
+}
+.conn-row small { display: block; color: var(--muted); font-family: var(--font-mono); font-size: 10px; margin-top: 2px; }
+.skills-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.skill-pill {
+  padding: 4px 10px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--graphite);
+  color: var(--muted); font-size: 10.5px; cursor: pointer;
+}
+.skill-pill.active {
+  border-color: var(--border-champagne); background: var(--bar-active); color: var(--pearl);
+}

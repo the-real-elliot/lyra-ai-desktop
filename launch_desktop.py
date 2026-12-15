@@ -50,6 +50,7 @@ class DesktopBridge:
     def __init__(self) -> None:
         self._window = None
         self._maximized = False
+        self._fullscreen = False
 
     def attach(self, window) -> None:
         self._window = window
@@ -64,6 +65,9 @@ class DesktopBridge:
     def toggle_maximize(self) -> bool:
         if not self._window:
             return False
+        if self._fullscreen:
+            self._window.toggle_fullscreen()
+            self._fullscreen = False
         if self._maximized:
             self._window.restore()
             self._maximized = False
@@ -71,6 +75,13 @@ class DesktopBridge:
             self._window.maximize()
             self._maximized = True
         return self._maximized
+
+    def toggle_fullscreen(self) -> bool:
+        if not self._window:
+            return False
+        self._window.toggle_fullscreen()
+        self._fullscreen = not self._fullscreen
+        return self._fullscreen
 
     def close(self) -> None:
         if self._window:
@@ -123,17 +134,21 @@ def main() -> None:
     try:
         import webview
 
+        webview.settings["DRAG_REGION_DIRECT_TARGET_ONLY"] = True
+        webview.settings["ALLOW_DOWNLOADS"] = True
+
         bridge = DesktopBridge()
         win = webview.create_window(
-            "Lyra — Autonomous Desktop OS",
+            "LYRA — Autonomous Desktop OS",
             url=url,
             js_api=bridge,
             width=1480,
             height=920,
-            min_size=(1120, 720),
+            min_size=(1040, 680),
             frameless=True,
+            resizable=True,
             easy_drag=False,
-            background_color="#060708",
+            background_color="#060608",
         )
         bridge.attach(win)
         webview.start(debug=False)

@@ -647,25 +647,74 @@ def test_pc_installer_and_single_file_bundle() -> None:
         assert dl.status_code == 200 and "#__LYRA_PS_START__" in dl.text
 
 
+def test_portable_user_paths_connections_and_window_controls() -> None:
+    from app.config import sanitize_workspace_path
+    from app.skills import load_skills, select_skills_for_prompt
+    from launch_desktop import DesktopBridge
+
+    # Foreign user profile directories must be remapped dynamically to current user's workspace
+    remapped = sanitize_workspace_path("C:\\Users\\some_other_person\\AppData\\Local\\Programs\\LYRA\\workspace")
+    assert "some_other_person" not in remapped.lower()
+    assert remapped.endswith("workspace")
+
+    # Zero hardcoded 'vishu' references in tracked repo scripts or Python modules
+    for rel in (
+        "Launch Terminal Agent.bat",
+        "Toggle PC Agent.bat",
+        "Launch PC Agent.bat",
+        "install.ps1",
+        "build_setup_exe.ps1",
+        "setup_freellmapi.ps1",
+        "Install_LYRA_AI.bat",
+        "app/config.py",
+        "app/installer.py",
+        "data/settings.example.json",
+    ):
+        txt = (ROOT / rel).read_text(encoding="utf-8", errors="ignore").lower()
+        assert "vishu" not in txt, f"Hardcoded user directory leaked in {rel}"
+
+    # Desktop bridge drag + fullscreen methods and web UI controls present
+    bridge = DesktopBridge()
+    assert hasattr(bridge, "toggle_fullscreen") and hasattr(bridge, "toggle_maximize") and hasattr(bridge, "minimize")
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    assert "pywebview-drag-region" in html and "btnWinFullscreen" in html and "btnWinClose" in html
+    assert "senior_engineer" in html and "website_architect" not in html
+
+    # Expanded skills & connections API live verification
+    skills = load_skills()
+    ids = {s["id"] for s in skills}
+    assert {"debugging_and_qa", "connections_and_apis"}.issubset(ids)
+    matched = select_skills_for_prompt("Fix gmail oauth connection error glitch on website", mode="developer")
+    assert any(s["id"] in ("connections_and_apis", "debugging_and_qa") for s in matched)
+
+    with TestClient(app) as client:
+        r_conn = client.get("/api/connections")
+        assert r_conn.status_code == 200
+        conns = r_conn.json().get("connections", {})
+        assert {"freellmapi", "elevenlabs", "gmail", "browser", "windows_desktop"}.issubset(conns.keys())
+
+
 if __name__ == "__main__":
-    print("1/10 Testing HTTP endpoints & API key masking...", flush=True)
+    print("1/11 Testing HTTP endpoints & API key masking...", flush=True)
     test_http_endpoints_and_key_masking()
-    print("2/10 Testing memory secret redaction & security policies...", flush=True)
+    print("2/11 Testing memory secret redaction & security policies...", flush=True)
     test_memory_secret_redaction_and_permissions()
-    print("3/10 Testing file, verification, & shell tools...", flush=True)
+    print("3/11 Testing file, verification, & shell tools...", flush=True)
     test_file_verify_and_shell_tools()
-    print("4/10 Testing 502 failover, >25 unlimited steps, & length continuation...", flush=True)
+    print("4/11 Testing 502 failover, >25 unlimited steps, & length continuation...", flush=True)
     test_502_failover_length_continuation_and_unlimited_steps()
-    print("5/10 Testing 24/7 task crash recovery...", flush=True)
+    print("5/11 Testing 24/7 task crash recovery...", flush=True)
     test_task_crash_recovery()
-    print("6/10 Testing LYRA 2.0 personality, emotion voice, WebP assets, LOW mode & evals...", flush=True)
+    print("6/11 Testing LYRA 2.0 personality, emotion voice, WebP assets, LOW mode & evals...", flush=True)
     test_lyra2_personality_voice_assets_and_evals()
-    print("7/10 Testing ElevenLabs Hizume (PJVnSwEv2rcQhD2Eh8hi) refinement & streaming...", flush=True)
+    print("7/11 Testing ElevenLabs Hizume (PJVnSwEv2rcQhD2Eh8hi) refinement & streaming...", flush=True)
     test_elevenlabs_hizume_voice_refinement()
-    print("8/10 Testing In-Built Chromium Browser & AI Visual Inspection...", flush=True)
+    print("8/11 Testing In-Built Chromium Browser & AI Visual Inspection...", flush=True)
     test_inbuilt_browser_and_inspector()
-    print("9/10 Testing 1,050+ line write_file salvage, 12-part continuation & compaction...", flush=True)
+    print("9/11 Testing 1,050+ line write_file salvage, 12-part continuation & compaction...", flush=True)
     test_unlimited_1000_plus_lines_salvage_continuation_and_compaction()
-    print("10/10 Testing Windows PC installer, shortcuts & Antigravity single-file bundle...", flush=True)
+    print("10/11 Testing Windows PC installer, shortcuts & Antigravity single-file bundle...", flush=True)
     test_pc_installer_and_single_file_bundle()
+    print("11/11 Testing portable user paths, connections API & window controls...", flush=True)
+    test_portable_user_paths_connections_and_window_controls()
     print("ALL TESTS PASSED", flush=True)

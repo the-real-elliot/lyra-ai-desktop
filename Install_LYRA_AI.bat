@@ -22,12 +22,17 @@ exit /b 0
 
 #__LYRA_PS_START__
 $ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$RepoBase = "https://github.com/the-real-elliot/lyra-ai-desktop"
 $RepoZip = "https://github.com/the-real-elliot/lyra-ai-desktop/archive/refs/heads/main.zip"
+$SetupExeUrl = "$RepoBase/releases/latest/download/LYRA_Setup.exe"
+$BatDir = if ($env:__LYRA_BAT) { Split-Path -Parent $env:__LYRA_BAT } else { (Get-Location).Path }
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\LYRA"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
 function Resolve-LocalSource {
     $candidates = @(
+        $BatDir,
         (Get-Location).Path,
         (Join-Path $env:USERPROFILE ".gemini\antigravity\scratch\pc-ai-agent")
     )
@@ -54,10 +59,14 @@ $TargetExe = $null
 $WorkingDir = $InstallDir
 $LaunchArgs = ""
 
-$BundledExe = if ($LocalSrc) { Join-Path $LocalSrc "dist\Lyra.exe" } else { Join-Path (Get-Location).Path "Lyra.exe" }
+$BundledExe = if ($LocalSrc) { Join-Path $LocalSrc "dist\Lyra.exe" } else { Join-Path $BatDir "Lyra.exe" }
 if ($BundledExe -and (Test-Path $BundledExe)) {
     Write-Host "[1/4] Installing standalone Lyra.exe to $InstallDir..." -ForegroundColor Cyan
     Copy-Item -Path $BundledExe -Destination (Join-Path $InstallDir "Lyra.exe") -Force
+    $DataDir = Join-Path $InstallDir "data"
+    New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+    $SetupPs = if ($LocalSrc) { Join-Path $LocalSrc "setup_freellmapi.ps1" } else { Join-Path $BatDir "setup_freellmapi.ps1" }
+    if (Test-Path $SetupPs) { Copy-Item $SetupPs (Join-Path $InstallDir "setup_freellmapi.ps1") -Force }
     $TargetExe = Join-Path $InstallDir "Lyra.exe"
     $WorkingDir = $InstallDir
 } elseif ($LocalSrc -and (Test-Path (Join-Path $LocalSrc ".venv\Scripts\pythonw.exe"))) {
@@ -66,8 +75,21 @@ if ($BundledExe -and (Test-Path $BundledExe)) {
     $LaunchArgs = "`"$LocalSrc\launch_desktop.py`""
     $WorkingDir = $LocalSrc
 } else {
+    $PyCmd = Find-Python
+    if (-not $PyCmd -and -not $env:LYRA_FORCE_SOURCE) {
+        try {
+            Write-Host "[1/4] Downloading 1-click LYRA_Setup.exe from GitHub Releases..." -ForegroundColor Cyan
+            $SetupTmp = Join-Path $InstallDir "LYRA_Setup.exe"
+            Invoke-WebRequest -Uri $SetupExeUrl -OutFile $SetupTmp -UseBasicParsing
+            Start-Process -FilePath $SetupTmp -Wait
+            Remove-Item $SetupTmp -Force -ErrorAction SilentlyContinue
+            exit 0
+        } catch {
+            Write-Host "[*] Setup.exe fallback to source install..." -ForegroundColor Yellow
+        }
+    }
     $AppSrc = Join-Path $InstallDir "app"
-    Write-Host "[1/4] Downloading latest LYRA release from GitHub..." -ForegroundColor Cyan
+    Write-Host "[1/4] Downloading latest LYRA source from GitHub..." -ForegroundColor Cyan
     $ZipFile = Join-Path $InstallDir "lyra_release.zip"
     $ExtractTmp = Join-Path $InstallDir "_extract_tmp"
     if (Test-Path $ExtractTmp) { Remove-Item $ExtractTmp -Recurse -Force }
@@ -84,7 +106,6 @@ if ($BundledExe -and (Test-Path $BundledExe)) {
     }
     Remove-Item $ExtractTmp -Recurse -Force -ErrorAction SilentlyContinue
 
-    $PyCmd = Find-Python
     if (-not $PyCmd) {
         $Winget = Get-Command winget -ErrorAction SilentlyContinue
         if ($Winget) {
@@ -94,7 +115,7 @@ if ($BundledExe -and (Test-Path $BundledExe)) {
             $PyCmd = Find-Python
         }
     }
-    if (-not $PyCmd) { throw "Python 3.11+ is required. Install Python from python.org and re-run." }
+    if (-not $PyCmd) { throw "Python 3.11+ is required (or download LYRA_Setup.exe directly from GitHub Releases)." }
 
     $VenvDir = Join-Path $AppSrc ".venv"
     if (-not (Test-Path (Join-Path $VenvDir "Scripts\python.exe"))) {
@@ -114,6 +135,10 @@ if ($BundledExe -and (Test-Path $BundledExe)) {
         if ((Test-Path $srcEx) -and (-not (Test-Path $dstCfg))) {
             Copy-Item $srcEx $dstCfg -Force
         }
+    }
+    $SetupScript = Join-Path $AppSrc "setup_freellmapi.ps1"
+    if (Test-Path $SetupScript) {
+        powershell -NoProfile -ExecutionPolicy Bypass -File $SetupScript
     }
 
     $TargetExe = Join-Path $VenvDir "Scripts\pythonw.exe"

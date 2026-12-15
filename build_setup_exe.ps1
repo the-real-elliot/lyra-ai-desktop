@@ -21,10 +21,14 @@ try {
         Copy-Item (Join-Path $Root "data\settings.example.json") (Join-Path $Stage "settings.example.json") -Force
         Copy-Item (Join-Path $Root "data\voice_config.example.json") (Join-Path $Stage "voice_config.example.json") -Force
     } else {
-        # Local personal setup packaging
+        # Local personal setup packaging (sanitize workspace to relative ./workspace)
         $SettingsSrc = Join-Path $Root "data\settings.json"
         $VoiceSrc = Join-Path $Root "data\voice_config.json"
-        if (Test-Path $SettingsSrc) { Copy-Item $SettingsSrc (Join-Path $Stage "settings.json") -Force }
+        if (Test-Path $SettingsSrc) {
+            $cfgObj = Get-Content $SettingsSrc -Raw | ConvertFrom-Json
+            $cfgObj.workspace = "./workspace"
+            Set-Content -Path (Join-Path $Stage "settings.json") -Value ($cfgObj | ConvertTo-Json -Depth 10) -Encoding UTF8
+        }
         if (Test-Path $VoiceSrc) { Copy-Item $VoiceSrc (Join-Path $Stage "voice_config.json") -Force }
     }
 
@@ -103,8 +107,10 @@ if exist "%SRC%settings.example.json" if not exist "%INST%\data\settings.json" c
 if exist "%SRC%voice_config.example.json" if not exist "%INST%\data\voice_config.json" copy /y "%SRC%voice_config.example.json" "%INST%\data\voice_config.json" >nul
 
 if not exist "%INST%\freellmapi-desktop\FreeLLMAPI.exe" (
-    if exist "%USERPROFILE%\.gemini\antigravity\scratch\pc-ai-agent\freellmapi-desktop\FreeLLMAPI.exe" (
-        cmd /c mklink /J "%INST%\freellmapi-desktop" "%USERPROFILE%\.gemini\antigravity\scratch\pc-ai-agent\freellmapi-desktop" >nul 2>&1
+    for %%D in ("%LOCALAPPDATA%\Programs\freellmapi" "%LOCALAPPDATA%\Programs\FreeLLMAPI" "%ProgramFiles%\FreeLLMAPI") do (
+        if exist "%%~D\FreeLLMAPI.exe" if not exist "%INST%\freellmapi-desktop\FreeLLMAPI.exe" (
+            cmd /c mklink /J "%INST%\freellmapi-desktop" "%%~D" >nul 2>&1
+        )
     )
 )
 
