@@ -157,6 +157,7 @@ $StartupDir = [Environment]::GetFolderPath("Startup")
 New-Item -ItemType Directory -Force -Path $ProgramsDir | Out-Null
 
 $DesktopLnk = Join-Path $DesktopDir "LYRA.lnk"
+$ServerDesktopLnk = Join-Path $DesktopDir "LYRA Localhost Server.lnk"
 $StartupLnk = Join-Path $StartupDir "LYRA.lnk"
 $UninstallBat = Join-Path $InstallDir "Uninstall_LYRA.bat"
 
@@ -164,6 +165,7 @@ $UninstallLines = @(
     "@echo off",
     "echo Uninstalling LYRA AI Desktop shortcuts...",
     "del /f /q `"$DesktopLnk`" >nul 2>&1",
+    "del /f /q `"$ServerDesktopLnk`" >nul 2>&1",
     "del /f /q `"$StartupLnk`" >nul 2>&1",
     "rmdir /s /q `"$ProgramsDir`" >nul 2>&1",
     "reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\LYRA_AI_Desktop /f >nul 2>&1",
@@ -173,14 +175,27 @@ $UninstallLines = @(
 Set-Content -Path $UninstallBat -Value ($UninstallLines -join "`r`n") -Encoding ASCII
 
 $Wsh = New-Object -ComObject WScript.Shell
-foreach ($lnkPath in @($DesktopLnk, (Join-Path $ProgramsDir "LYRA.lnk"))) {
-    $sc = $Wsh.CreateShortcut($lnkPath)
-    $sc.TargetPath = $TargetExe
-    $sc.Arguments = $LaunchArgs
-    $sc.WorkingDirectory = $WorkingDir
-    $sc.Description = "LYRA - Autonomous Desktop AI Companion"
-    $sc.Save()
-}
+    foreach ($lnkPath in @($DesktopLnk, (Join-Path $ProgramsDir "LYRA.lnk"))) {
+        $sc = $Wsh.CreateShortcut($lnkPath)
+        $sc.TargetPath = $TargetExe
+        $sc.Arguments = if ($LaunchArgs) { "$LaunchArgs --desktop" } else { "--desktop" }
+        $sc.WorkingDirectory = $WorkingDir
+        $sc.Description = "LYRA Desktop App (:8765)"
+        $sc.Save()
+    }
+    $srvBatSrc = if ($LocalSrc) { Join-Path $LocalSrc "Toggle Localhost Server.bat" } else { Join-Path $BatDir "Toggle Localhost Server.bat" }
+    $deskBatSrc = if ($LocalSrc) { Join-Path $LocalSrc "Toggle Desktop App.bat" } else { Join-Path $BatDir "Toggle Desktop App.bat" }
+    if (Test-Path $srvBatSrc) { Copy-Item $srvBatSrc (Join-Path $InstallDir "Toggle Localhost Server.bat") -Force }
+    if (Test-Path $deskBatSrc) { Copy-Item $deskBatSrc (Join-Path $InstallDir "Toggle Desktop App.bat") -Force }
+    if (Test-Path (Join-Path $InstallDir "Toggle Localhost Server.bat")) {
+        foreach ($sLnk in @($ServerDesktopLnk, (Join-Path $ProgramsDir "LYRA Localhost Server.lnk"))) {
+            $ssc = $Wsh.CreateShortcut($sLnk)
+            $ssc.TargetPath = Join-Path $InstallDir "Toggle Localhost Server.bat"
+            $ssc.WorkingDirectory = $InstallDir
+            $ssc.Description = "Toggle LYRA Localhost Server (:8766 + Chrome)"
+            $ssc.Save()
+        }
+    }
 
 $UnSc = $Wsh.CreateShortcut((Join-Path $ProgramsDir "Uninstall LYRA.lnk"))
 $UnSc.TargetPath = $UninstallBat

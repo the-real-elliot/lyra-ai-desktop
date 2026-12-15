@@ -115,12 +115,41 @@ body:not(.desktop-app) .desktop-only-btn { display: none; }
 .online-pill.offline { background: rgba(209, 122, 122, 0.1); border-color: rgba(209, 122, 122, 0.34); color: #f5c2c2; }
 .online-pill.offline .dot { background: var(--err); }
 
-.quality-switch {
+.quality-switch, .variant-switch {
   display: inline-flex;
   background: var(--graphite);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 2px;
+}
+.v-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.v-btn .v-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.22);
+}
+.v-btn.running .v-dot {
+  background: var(--champagne);
+  box-shadow: 0 0 6px rgba(203, 179, 138, 0.7);
+}
+.v-btn.current {
+  background: var(--charcoal);
+  color: var(--champagne);
+  border: 1px solid var(--border-champagne);
 }
 .q-btn {
   border: 0;
@@ -758,6 +787,7 @@ kbd {
 
 @media (max-width: 560px) {
   .quality-switch, .clock-block { display: none; }
+  .v-btn { padding: 4px 6px; font-size: 9px; }
   .voice-mode-btn { padding: 6px 10px; font-size: 9.5px; }
   .stats-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

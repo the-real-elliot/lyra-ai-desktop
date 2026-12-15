@@ -284,6 +284,7 @@ function switchView(view) {
   if (view === "settings") {
     loadInstallStatus();
     loadConnectionsAndSkills();
+    loadRuntimeStatus();
   }
 }
 
@@ -1102,8 +1103,64 @@ async function init() {
   buildWaveDots();
   bindEvents();
   startClock();
-  await Promise.all([loadAllConfig(), loadSessions(), checkHealth(), loadInstallStatus(), loadConnectionsAndSkills()]);
+  await Promise.all([loadAllConfig(), loadSessions(), checkHealth(), loadInstallStatus(), loadConnectionsAndSkills(), loadRuntimeStatus()]);
   setInterval(checkHealth, 30000);
+  setInterval(loadRuntimeStatus, 15000);
+}
+
+async function loadRuntimeStatus() {
+  try {
+    const rt = await apiJson("/api/runtime/status");
+    const deskOn = Boolean(rt.desktop?.running);
+    const srvOn = Boolean(rt.server?.running);
+    const curMode = rt.current_mode === "server" ? "server" : "desktop";
+
+    $("#btnVariantDesktop")?.classList.toggle("running", deskOn);
+    $("#btnVariantServer")?.classList.toggle("running", srvOn);
+    $("#btnVariantDesktop")?.classList.toggle("current", curMode === "desktop");
+    $("#btnVariantServer")?.classList.toggle("current", curMode === "server");
+
+    const curBadge = $("#runtimeCurrentBadge");
+    if (curBadge) {
+      curBadge.textContent = curMode === "server" ? `Active: Localhost :${rt.server?.port || 8766}` : `Active: Desktop :${rt.desktop?.port || 8765}`;
+    }
+
+    const dBadge = $("#desktopRunBadge");
+    const dBtn = $("#btnToggleDesktopVariant");
+    if (dBadge) {
+      dBadge.textContent = deskOn ? `Running :${rt.desktop?.port || 8765}` : "Offline";
+      dBadge.classList.toggle("live", deskOn);
+    }
+    if (dBtn) dBtn.textContent = deskOn ? "Stop Desktop" : "Start Desktop";
+
+    const sBadge = $("#serverRunBadge");
+    const sBtn = $("#btnToggleServerVariant");
+    const sOpen = $("#btnOpenServerUrl");
+    if (sBadge) {
+      sBadge.textContent = srvOn ? `Running :${rt.server?.port || 8766}` : "Offline";
+      sBadge.classList.toggle("live", srvOn);
+    }
+    if (sBtn) sBtn.textContent = srvOn ? "Stop Server" : "Start Server";
+    if (sOpen) sOpen.style.display = srvOn ? "inline-flex" : "none";
+  } catch {}
+}
+
+async function handleRuntimeToggle(variant, action = "toggle") {
+  try {
+    const res = await apiJson("/api/runtime/toggle", {
+      method: "POST",
+      body: JSON.stringify({ variant, action }),
+    });
+    const label = variant === "server" ? "Localhost Server (:8766)" : "Desktop App (:8765)";
+    if (res.action === "starting") toast(`Starting ${label}...`);
+    else if (res.action === "already_running") toast(`${label} is online — opening now.`);
+    else if (res.action === "stopping") toast(`Stopping ${label}...`);
+    else toast(`${label} stopped.`);
+    setTimeout(loadRuntimeStatus, 800);
+    setTimeout(loadRuntimeStatus, 3200);
+  } catch (e) {
+    toast(`Variant toggle error: ${e.message}`);
+  }
 }
 
 function toggleFullscreenMode() {
@@ -1190,6 +1247,12 @@ function bindConnectionsAndWindowControls() {
   $("#btnWinMax")?.addEventListener("click", () => window.pywebview?.api?.toggle_maximize?.());
   $("#btnWinFullscreen")?.addEventListener("click", toggleFullscreenMode);
   $("#btnWinClose")?.addEventListener("click", () => window.pywebview?.api?.close?.());
+
+  $("#btnVariantDesktop")?.addEventListener("click", () => handleRuntimeToggle("desktop", "start"));
+  $("#btnVariantServer")?.addEventListener("click", () => handleRuntimeToggle("server", "open"));
+  $("#btnToggleDesktopVariant")?.addEventListener("click", () => handleRuntimeToggle("desktop", "toggle"));
+  $("#btnToggleServerVariant")?.addEventListener("click", () => handleRuntimeToggle("server", "toggle"));
+  $("#btnOpenServerUrl")?.addEventListener("click", () => handleRuntimeToggle("server", "open"));
 
   $("#hudTopbar")?.addEventListener("dblclick", (e) => {
     if (e.target.closest("button, input, select, .online-pill, .quality-switch")) return;

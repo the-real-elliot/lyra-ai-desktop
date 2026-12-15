@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -50,9 +50,11 @@ from app.installer import (
     check_github_update,
     export_installer_to_desktop,
     get_install_status,
+    get_runtime_status,
     install_on_windows,
     launch_github_updater,
     sync_installer_file,
+    toggle_runtime_variant,
     uninstall_from_windows,
 )
 from app.memory import add_memory, delete_memory, list_memories, update_memory
@@ -181,6 +183,11 @@ class LaunchAppRequest(BaseModel):
 
 class PcInstallRequest(BaseModel):
     run_at_startup: bool = False
+
+
+class RuntimeToggleRequest(BaseModel):
+    variant: str  # "desktop" | "server"
+    action: str = "toggle"  # "toggle" | "start" | "stop" | "open"
 
 
 class SaveFileRequest(BaseModel):
@@ -860,6 +867,26 @@ async def api_check_update() -> dict[str, Any]:
 async def api_run_github_update() -> dict[str, Any]:
     res = await asyncio.to_thread(launch_github_updater)
     log_audit("user", "github_update", str(res.get("target_tag", "latest")), "ok" if res.get("ok") else "failed")
+    return res
+
+
+@app.get("/api/runtime/status")
+async def api_runtime_status(request: Request) -> dict[str, Any]:
+    req_port = request.url.port
+    return await asyncio.to_thread(get_runtime_status, req_port)
+
+
+@app.post("/api/runtime/toggle")
+async def api_runtime_toggle(req: RuntimeToggleRequest, request: Request) -> dict[str, Any]:
+    req_port = request.url.port
+    res = await asyncio.to_thread(toggle_runtime_variant, req.variant, req.action, req_port)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Toggle failed"))
+    log_audit("user", f"runtime_{req.action}", req.variant, "ok")
+    if res.get("self_shutdown"):
+        import threading as _th
+
+        _th.Timer(0.45, os._exit, args=(0,)).start()
     return res
 
 

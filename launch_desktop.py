@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import socket
 import subprocess
@@ -9,6 +10,7 @@ import sys
 import threading
 import time
 import urllib.request
+from pathlib import Path
 
 import uvicorn
 
@@ -16,13 +18,49 @@ from app.config import BASE_DIR, LOGS_DIR, load_settings
 from app.server import app
 
 
-def _setup_windowed_stdio() -> None:
+def _setup_windowed_stdio(mode: str = "desktop") -> None:
     """Prevent Uvicorn/Python crashes in PyInstaller --windowed mode where stdout/stderr are None."""
-    log_file = LOGS_DIR / "desktop_app.log"
+    log_name = "localhost_server.log" if mode == "server" else "desktop_app.log"
+    log_file = LOGS_DIR / log_name
     if sys.stdout is None:
         sys.stdout = log_file.open("a", encoding="utf-8", errors="replace")
     if sys.stderr is None:
         sys.stderr = log_file.open("a", encoding="utf-8", errors="replace")
+
+
+def _open_url_in_browser(url: str) -> None:
+    """Open Localhost Server URL in Google Chrome when available, else system default browser."""
+    chrome_candidates = [
+        Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+    ]
+    for chrome in chrome_candidates:
+        try:
+            if chrome.exists():
+                subprocess.Popen([str(chrome), url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return
+        except Exception:
+            pass
+    import webbrowser
+
+    webbrowser.open(url)
+
+
+def resolve_runtime_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse --desktop / --server flags with separate default ports (8765 vs 8766)."""
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--server", action="store_true", help="Run standalone Localhost Server (:8766) without desktop window")
+    parser.add_argument("--desktop", action="store_true", help="Run native Frameless Desktop App (:8765)")
+    parser.add_argument("--mode", choices=["desktop", "server"], default="")
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--no-browser", action="store_true")
+    args, _ = parser.parse_known_args(argv)
+    mode = args.mode or ("server" if args.server else "desktop")
+    default_port = int(os.getenv("AGENT_SERVER_PORT", "8766")) if mode == "server" else int(os.getenv("AGENT_PORT", "8765"))
+    args.mode = mode
+    args.port = args.port or default_port
+    return args
 
 
 def _port_in_use(host: str, port: int) -> bool:
@@ -109,12 +147,38 @@ class DesktopBridge:
 
 
 def main() -> None:
-    _setup_windowed_stdio()
-    port = int(os.getenv("AGENT_PORT", "8765"))
+    runtime = resolve_runtime_args()
+    mode = runtime.mode
+    port = runtime.port
+    os.environ["LYRA_RUNTIME_MODE"] = mode
+    os.environ["LYRA_RUNTIME_PORT"] = str(port)
+    _setup_windowed_stdio(mode)
+
     url = f"http://127.0.0.1:{port}"
     load_settings()
 
     threading.Thread(target=_ensure_freellmapi_running, daemon=True).start()
+
+    if mode == "server":
+        if _port_in_use("127.0.0.1", port):
+            if not runtime.no_browser:
+                _open_url_in_browser(url)
+            return
+
+        if not runtime.no_browser:
+            def _open_when_ready() -> None:
+                for _ in range(40):
+                    try:
+                        urllib.request.urlopen(f"{url}/api/health", timeout=1)
+                        _open_url_in_browser(url)
+                        return
+                    except Exception:
+                        time.sleep(0.25)
+
+            threading.Thread(target=_open_when_ready, daemon=True).start()
+
+        uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning", log_config=None)
+        return
 
     if not _port_in_use("127.0.0.1", port):
         threading.Thread(
@@ -154,9 +218,7 @@ def main() -> None:
         webview.start(debug=False)
     except Exception as exc:
         print(f"Native WebView2 unavailable ({exc}), opening browser...")
-        import webbrowser
-
-        webbrowser.open(url)
+        _open_url_in_browser(url)
         try:
             while True:
                 time.sleep(1)

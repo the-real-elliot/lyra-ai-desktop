@@ -15,6 +15,8 @@ New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 try {
     Copy-Item $LyraExe (Join-Path $Stage "Lyra.exe") -Force
     Copy-Item (Join-Path $Root "setup_freellmapi.ps1") (Join-Path $Stage "setup_freellmapi.ps1") -Force
+    Copy-Item (Join-Path $Root "Toggle Desktop App.bat") (Join-Path $Stage "Toggle Desktop App.bat") -Force
+    Copy-Item (Join-Path $Root "Toggle Localhost Server.bat") (Join-Path $Stage "Toggle Localhost Server.bat") -Force
 
     if ($Public) {
         # Secret-free public build for GitHub Releases
@@ -62,22 +64,45 @@ if (Test-Path $cfgFile) {
 }
 
 $deskLnk = Join-Path $desk "LYRA.lnk"
+$deskServerLnk = Join-Path $desk "LYRA Localhost Server.lnk"
 $progLnk = Join-Path $prog "LYRA.lnk"
+$progServerLnk = Join-Path $prog "LYRA Localhost Server.lnk"
+$progDeskToggleLnk = Join-Path $prog "LYRA Toggle Desktop.lnk"
 $unBat = Join-Path $inst "Uninstall_LYRA.bat"
 $target = Join-Path $inst "Lyra.exe"
+$srvBat = Join-Path $inst "Toggle Localhost Server.bat"
+$deskBat = Join-Path $inst "Toggle Desktop App.bat"
 
 $wsh = New-Object -ComObject WScript.Shell
 foreach ($p in @($deskLnk, $progLnk)) {
     $s = $wsh.CreateShortcut($p)
     $s.TargetPath = $target
+    $s.Arguments = "--desktop"
     $s.WorkingDirectory = $inst
-    $s.Description = "LYRA Desktop AI OS (v2.1.0)"
+    $s.Description = "LYRA Desktop App (:8765)"
     $s.Save()
+}
+if (Test-Path $srvBat) {
+    foreach ($p in @($deskServerLnk, $progServerLnk)) {
+        $ss = $wsh.CreateShortcut($p)
+        $ss.TargetPath = $srvBat
+        $ss.WorkingDirectory = $inst
+        $ss.Description = "Toggle LYRA Localhost Server (:8766 + Chrome)"
+        $ss.Save()
+    }
+}
+if (Test-Path $deskBat) {
+    $dt = $wsh.CreateShortcut($progDeskToggleLnk)
+    $dt.TargetPath = $deskBat
+    $dt.WorkingDirectory = $inst
+    $dt.Description = "Toggle LYRA Desktop App (:8765)"
+    $dt.Save()
 }
 
 $unLines = @(
     "@echo off",
     "del /f /q `"$deskLnk`" >nul 2>&1",
+    "del /f /q `"$deskServerLnk`" >nul 2>&1",
     "rmdir /s /q `"$prog`" >nul 2>&1",
     "reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\LYRA_AI_Desktop /f >nul 2>&1",
     "echo LYRA shortcuts removed. Program files are in %LOCALAPPDATA%\Programs\LYRA."
@@ -119,8 +144,10 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [2/4] Installing FreeLLMAPI config and voice profile...
+echo [2/4] Installing FreeLLMAPI config, toggles and voice profile...
 copy /y "%SRC%setup_freellmapi.ps1" "%INST%\setup_freellmapi.ps1" >nul
+if exist "%SRC%Toggle Desktop App.bat" copy /y "%SRC%Toggle Desktop App.bat" "%INST%\Toggle Desktop App.bat" >nul
+if exist "%SRC%Toggle Localhost Server.bat" copy /y "%SRC%Toggle Localhost Server.bat" "%INST%\Toggle Localhost Server.bat" >nul
 if exist "%SRC%settings.json" copy /y "%SRC%settings.json" "%INST%\data\settings.json" >nul
 if exist "%SRC%voice_config.json" copy /y "%SRC%voice_config.json" "%INST%\data\voice_config.json" >nul
 if exist "%SRC%settings.example.json" if not exist "%INST%\data\settings.json" copy /y "%SRC%settings.example.json" "%INST%\data\settings.json" >nul

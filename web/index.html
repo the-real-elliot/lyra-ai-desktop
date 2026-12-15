@@ -31,6 +31,15 @@
       <div class="top-drag-spacer pywebview-drag-region" id="topDragSpacer" title="Drag window · Double-click to Maximize"></div>
 
       <div class="top-right pywebview-drag-region">
+        <div class="variant-switch" id="runtimeVariantSwitch" title="Toggle Runtime Variant: Desktop App (:8765) vs Localhost Server (:8766)">
+          <button class="v-btn current" data-variant-btn="desktop" id="btnVariantDesktop" title="Native Desktop Window (Port 8765)">
+            <span class="v-dot" id="dotVariantDesktop"></span>DESKTOP
+          </button>
+          <button class="v-btn" data-variant-btn="server" id="btnVariantServer" title="Localhost Web Server + Chrome (Port 8766)">
+            <span class="v-dot" id="dotVariantServer"></span>LOCALHOST
+          </button>
+        </div>
+
         <div class="quality-switch" title="Adaptive Rendering Quality">
           <button class="q-btn" data-q-btn="eco">ECO</button>
           <button class="q-btn active" data-q-btn="balanced">BALANCED</button>
@@ -562,6 +571,39 @@
                   <textarea id="setCustomRules" rows="2" placeholder="e.g. Always use TypeScript + Tailwind v4, concise status updates, verify every page with browser_inspect..."></textarea>
                 </label>
                 <div class="skills-chips" id="skillsToggleList"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="inner-card" style="margin-top:12px">
+            <div class="panel-head" style="margin-bottom:8px;padding-bottom:8px">
+              <div>
+                <h3 style="margin:0">Runtime Variants — Desktop App vs Localhost Server</h3>
+                <p class="sub" id="runtimeSummaryText">Two independent runtimes on separate ports: Native Desktop App (:8765) and Localhost Web Server (:8766).</p>
+              </div>
+              <span class="tag-pill live" id="runtimeCurrentBadge">Active: Desktop :8765</span>
+            </div>
+            <div class="two-col">
+              <div class="conn-row">
+                <div>
+                  <strong>Desktop App · Port 8765</strong>
+                  <small id="desktopVariantSub">Native Frameless Window · http://127.0.0.1:8765</small>
+                </div>
+                <div class="row-gap">
+                  <span class="tag-pill" id="desktopRunBadge">Offline</span>
+                  <button class="mini-btn" id="btnToggleDesktopVariant">Start Desktop</button>
+                </div>
+              </div>
+              <div class="conn-row">
+                <div>
+                  <strong>Localhost Server · Port 8766</strong>
+                  <small id="serverVariantSub">FastAPI Web Server + Chrome · http://127.0.0.1:8766</small>
+                </div>
+                <div class="row-gap">
+                  <span class="tag-pill" id="serverRunBadge">Offline</span>
+                  <button class="mini-btn" id="btnOpenServerUrl" style="display:none">Open</button>
+                  <button class="mini-btn" id="btnToggleServerVariant">Start Server</button>
+                </div>
               </div>
             </div>
           </div>

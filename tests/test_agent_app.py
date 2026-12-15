@@ -625,7 +625,9 @@ def test_pc_installer_and_single_file_bundle() -> None:
         )
         assert res["ok"] is True, res
         assert (t / "desktop" / "LYRA.lnk").exists()
+        assert (t / "desktop" / "LYRA Localhost Server.lnk").exists()
         assert (t / "programs" / "LYRA" / "LYRA.lnk").exists()
+        assert (t / "programs" / "LYRA" / "LYRA Localhost Server.lnk").exists()
         assert (t / "programs" / "LYRA" / "Uninstall LYRA.lnk").exists()
         assert (t / "startup" / "LYRA.lnk").exists()
         assert (t / "install" / "Uninstall_LYRA.bat").exists()
@@ -638,6 +640,7 @@ def test_pc_installer_and_single_file_bundle() -> None:
             remove_arp=False,
         )
         assert not (t / "desktop" / "LYRA.lnk").exists()
+        assert not (t / "desktop" / "LYRA Localhost Server.lnk").exists()
         assert not (t / "programs" / "LYRA").exists()
 
     with TestClient(app) as client:
@@ -663,6 +666,8 @@ def test_portable_user_paths_connections_and_window_controls() -> None:
     # Zero hardcoded 'vishu' references in tracked repo scripts or Python modules
     for rel in (
         "Launch Terminal Agent.bat",
+        "Toggle Desktop App.bat",
+        "Toggle Localhost Server.bat",
         "Toggle PC Agent.bat",
         "Launch PC Agent.bat",
         "install.ps1",
@@ -747,6 +752,28 @@ def test_portable_user_paths_connections_and_window_controls() -> None:
                 "stt_mode": r_old_prefs.get("stt_mode", "auto"),
             },
         )
+
+        # Dual Variant Architecture: Desktop App (:8765) vs Localhost Server (:8766)
+        from launch_desktop import resolve_runtime_args
+
+        desk_args = resolve_runtime_args(["--desktop"])
+        srv_args = resolve_runtime_args(["--server"])
+        assert desk_args.mode == "desktop" and desk_args.port == 8765
+        assert srv_args.mode == "server" and srv_args.port == 8766
+        assert desk_args.port != srv_args.port
+
+        desk_bat = (ROOT / "Toggle Desktop App.bat").read_text(encoding="utf-8")
+        srv_bat = (ROOT / "Toggle Localhost Server.bat").read_text(encoding="utf-8")
+        assert "8765" in desk_bat and "--desktop" in desk_bat and "8766" in srv_bat and "--server" in srv_bat
+        assert all(eid in html for eid in ("btnVariantDesktop", "btnVariantServer", "btnToggleDesktopVariant", "btnToggleServerVariant"))
+        assert all(tok in ajs for tok in ("loadRuntimeStatus", "handleRuntimeToggle"))
+
+        r_rt = client.get("/api/runtime/status")
+        assert r_rt.status_code == 200
+        rt_json = r_rt.json()
+        assert rt_json["desktop"]["port"] == 8765 and rt_json["server"]["port"] == 8766
+        r_bad = client.post("/api/runtime/toggle", json={"variant": "unknown", "action": "toggle"})
+        assert r_bad.status_code == 400
 
 
 if __name__ == "__main__":

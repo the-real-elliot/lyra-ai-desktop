@@ -234,6 +234,7 @@ $StartupDir = [Environment]::GetFolderPath("Startup")
 New-Item -ItemType Directory -Force -Path $ProgramsDir | Out-Null
 
 $DesktopLnk = Join-Path $DesktopDir "LYRA.lnk"
+$ServerDesktopLnk = Join-Path $DesktopDir "LYRA Localhost Server.lnk"
 $StartupLnk = Join-Path $StartupDir "LYRA.lnk"
 $UninstallBat = Join-Path $InstallDir "Uninstall_LYRA.bat"
 
@@ -241,6 +242,7 @@ $UninstallLines = @(
     "@echo off",
     "echo Uninstalling LYRA AI Desktop shortcuts...",
     "del /f /q `"$DesktopLnk`" >nul 2>&1",
+    "del /f /q `"$ServerDesktopLnk`" >nul 2>&1",
     "del /f /q `"$StartupLnk`" >nul 2>&1",
     "rmdir /s /q `"$ProgramsDir`" >nul 2>&1",
     "reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\LYRA_AI_Desktop /f >nul 2>&1",
@@ -250,14 +252,27 @@ $UninstallLines = @(
 Set-Content -Path $UninstallBat -Value ($UninstallLines -join "`r`n") -Encoding ASCII
 
 $Wsh = New-Object -ComObject WScript.Shell
-foreach ($lnkPath in @($DesktopLnk, (Join-Path $ProgramsDir "LYRA.lnk"))) {
-    $sc = $Wsh.CreateShortcut($lnkPath)
-    $sc.TargetPath = $TargetExe
-    $sc.Arguments = $LaunchArgs
-    $sc.WorkingDirectory = $WorkingDir
-    $sc.Description = "LYRA - Autonomous Desktop AI Companion"
-    $sc.Save()
-}
+    foreach ($lnkPath in @($DesktopLnk, (Join-Path $ProgramsDir "LYRA.lnk"))) {
+        $sc = $Wsh.CreateShortcut($lnkPath)
+        $sc.TargetPath = $TargetExe
+        $sc.Arguments = if ($LaunchArgs) { "$LaunchArgs --desktop" } else { "--desktop" }
+        $sc.WorkingDirectory = $WorkingDir
+        $sc.Description = "LYRA Desktop App (:8765)"
+        $sc.Save()
+    }
+    $srvBatSrc = if ($LocalSrc) { Join-Path $LocalSrc "Toggle Localhost Server.bat" } else { Join-Path $BatDir "Toggle Localhost Server.bat" }
+    $deskBatSrc = if ($LocalSrc) { Join-Path $LocalSrc "Toggle Desktop App.bat" } else { Join-Path $BatDir "Toggle Desktop App.bat" }
+    if (Test-Path $srvBatSrc) { Copy-Item $srvBatSrc (Join-Path $InstallDir "Toggle Localhost Server.bat") -Force }
+    if (Test-Path $deskBatSrc) { Copy-Item $deskBatSrc (Join-Path $InstallDir "Toggle Desktop App.bat") -Force }
+    if (Test-Path (Join-Path $InstallDir "Toggle Localhost Server.bat")) {
+        foreach ($sLnk in @($ServerDesktopLnk, (Join-Path $ProgramsDir "LYRA Localhost Server.lnk"))) {
+            $ssc = $Wsh.CreateShortcut($sLnk)
+            $ssc.TargetPath = Join-Path $InstallDir "Toggle Localhost Server.bat"
+            $ssc.WorkingDirectory = $InstallDir
+            $ssc.Description = "Toggle LYRA Localhost Server (:8766 + Chrome)"
+            $ssc.Save()
+        }
+    }
 
 $UnSc = $Wsh.CreateShortcut((Join-Path $ProgramsDir "Uninstall LYRA.lnk"))
 $UnSc.TargetPath = $UninstallBat
@@ -400,11 +415,20 @@ def install_on_windows(
                         shutil.copy2(src_cfg, dst_cfg)
                 else:
                     shutil.copy2(src_cfg, dst_cfg)
+        for bat_name in ("Toggle Desktop App.bat", "Toggle Localhost Server.bat"):
+            src_bat = BASE_DIR / bat_name
+            if src_bat.exists():
+                shutil.copy2(src_bat, install_dir / bat_name)
         target_exe = str(installed_exe)
+        launch_args = "--desktop"
         work_dir = str(install_dir)
     elif venv_pyw.exists() and (BASE_DIR / "launch_desktop.py").exists():
+        for bat_name in ("Toggle Desktop App.bat", "Toggle Localhost Server.bat"):
+            src_bat = BASE_DIR / bat_name
+            if src_bat.exists():
+                shutil.copy2(src_bat, install_dir / bat_name)
         target_exe = str(venv_pyw)
-        launch_args = f'"{BASE_DIR / "launch_desktop.py"}"'
+        launch_args = f'"{BASE_DIR / "launch_desktop.py"}" --desktop'
         work_dir = str(BASE_DIR)
     else:
         return {
@@ -413,7 +437,10 @@ def install_on_windows(
         }
 
     desktop_lnk = desktop_dir / "LYRA.lnk"
+    server_desktop_lnk = desktop_dir / "LYRA Localhost Server.lnk"
     start_lnk = programs_dir / "LYRA.lnk"
+    start_server_lnk = programs_dir / "LYRA Localhost Server.lnk"
+    start_toggle_desktop_lnk = programs_dir / "LYRA Toggle Desktop.lnk"
     uninstall_lnk = programs_dir / "Uninstall LYRA.lnk"
     startup_lnk = startup_dir / "LYRA.lnk"
     uninstall_bat = install_dir / "Uninstall_LYRA.bat"
@@ -424,6 +451,7 @@ def install_on_windows(
                 "@echo off",
                 "echo Uninstalling LYRA AI Desktop...",
                 f'del /f /q "{desktop_lnk}" >nul 2>&1',
+                f'del /f /q "{server_desktop_lnk}" >nul 2>&1',
                 f'del /f /q "{startup_lnk}" >nul 2>&1',
                 f'rmdir /s /q "{programs_dir}" >nul 2>&1',
                 f'reg delete "{UNINSTALL_REG_PATH}" /f >nul 2>&1',
@@ -434,9 +462,32 @@ def install_on_windows(
         encoding="utf-8",
     )
 
-    _create_windows_shortcut(desktop_lnk, target_exe, launch_args, work_dir, "LYRA — Autonomous Desktop AI")
-    _create_windows_shortcut(start_lnk, target_exe, launch_args, work_dir, "LYRA — Autonomous Desktop AI")
+    _create_windows_shortcut(desktop_lnk, target_exe, launch_args, work_dir, "LYRA Desktop App (:8765)")
+    _create_windows_shortcut(start_lnk, target_exe, launch_args, work_dir, "LYRA Desktop App (:8765)")
     _create_windows_shortcut(uninstall_lnk, str(uninstall_bat), "", str(install_dir), "Uninstall LYRA")
+    if (install_dir / "Toggle Localhost Server.bat").exists():
+        _create_windows_shortcut(
+            server_desktop_lnk,
+            str(install_dir / "Toggle Localhost Server.bat"),
+            "",
+            str(install_dir),
+            "Toggle LYRA Localhost Server (:8766 + Chrome)",
+        )
+        _create_windows_shortcut(
+            start_server_lnk,
+            str(install_dir / "Toggle Localhost Server.bat"),
+            "",
+            str(install_dir),
+            "Toggle LYRA Localhost Server (:8766 + Chrome)",
+        )
+    if (install_dir / "Toggle Desktop App.bat").exists():
+        _create_windows_shortcut(
+            start_toggle_desktop_lnk,
+            str(install_dir / "Toggle Desktop App.bat"),
+            "",
+            str(install_dir),
+            "Toggle LYRA Desktop App (:8765)",
+        )
 
     if run_at_startup:
         _create_windows_shortcut(startup_lnk, target_exe, launch_args, work_dir, "LYRA Startup")
@@ -492,10 +543,11 @@ def uninstall_from_windows(
     install_dir = install_dir_override or _default_install_dir()
     folders = _get_shell_folders()
     desktop_lnk = (desktop_dir_override or folders["desktop"]) / "LYRA.lnk"
+    server_desktop_lnk = (desktop_dir_override or folders["desktop"]) / "LYRA Localhost Server.lnk"
     programs_dir = (programs_dir_override or folders["programs"]) / "LYRA"
     startup_lnk = (startup_dir_override or folders["startup"]) / "LYRA.lnk"
 
-    for p in (desktop_lnk, startup_lnk):
+    for p in (desktop_lnk, server_desktop_lnk, startup_lnk):
         p.unlink(missing_ok=True)
     if programs_dir.exists():
         shutil.rmtree(programs_dir, ignore_errors=True)
@@ -578,3 +630,137 @@ def launch_github_updater(repo: str = "the-real-elliot/lyra-ai-desktop") -> dict
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+
+
+DESKTOP_PORT = int(os.getenv("AGENT_PORT", "8765"))
+SERVER_PORT = int(os.getenv("AGENT_SERVER_PORT", "8766"))
+
+
+def _is_local_port_open(port: int) -> bool:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.35)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def get_runtime_status(request_port: int | None = None) -> dict[str, Any]:
+    """Report independent running status for Desktop App (:8765) vs Localhost Server (:8766)."""
+    env_mode = (os.getenv("LYRA_RUNTIME_MODE") or "").strip().lower()
+    env_port_raw = (os.getenv("LYRA_RUNTIME_PORT") or "").strip()
+    current_port = request_port or (int(env_port_raw) if env_port_raw.isdigit() else DESKTOP_PORT)
+    current_mode = env_mode if env_mode in ("desktop", "server") else ("server" if current_port == SERVER_PORT else "desktop")
+    return {
+        "ok": True,
+        "current_mode": current_mode,
+        "current_port": current_port,
+        "desktop": {
+            "port": DESKTOP_PORT,
+            "running": _is_local_port_open(DESKTOP_PORT),
+            "url": f"http://127.0.0.1:{DESKTOP_PORT}",
+        },
+        "server": {
+            "port": SERVER_PORT,
+            "running": _is_local_port_open(SERVER_PORT),
+            "url": f"http://127.0.0.1:{SERVER_PORT}",
+        },
+    }
+
+
+def _resolve_variant_command(variant: str) -> tuple[list[str], str] | tuple[None, None]:
+    import sys
+
+    flag = "--server" if variant == "server" else "--desktop"
+    if getattr(sys, "frozen", False):
+        exe = Path(sys.executable).resolve()
+        return [str(exe), flag], str(exe.parent)
+
+    pyw = BASE_DIR / ".venv" / "Scripts" / "pythonw.exe"
+    py = pyw if pyw.exists() else Path(sys.executable).resolve()
+    launcher = BASE_DIR / "launch_desktop.py"
+    if launcher.exists():
+        return [str(py), str(launcher), flag], str(BASE_DIR)
+
+    installed_exe = _default_install_dir() / "Lyra.exe"
+    if installed_exe.exists():
+        return [str(installed_exe), flag], str(installed_exe.parent)
+    return None, None
+
+
+def _open_server_browser(url: str) -> None:
+    for cand in (
+        Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+    ):
+        try:
+            if cand.exists():
+                subprocess.Popen([str(cand), url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return
+        except Exception:
+            pass
+    import webbrowser
+
+    webbrowser.open(url)
+
+
+def toggle_runtime_variant(variant: str, action: str = "toggle", request_port: int | None = None) -> dict[str, Any]:
+    """Start, stop, open, or toggle Desktop App (:8765) vs Localhost Server (:8766) independently."""
+    v = (variant or "").strip().lower()
+    act = (action or "toggle").strip().lower()
+    if v not in ("desktop", "server"):
+        return {"ok": False, "error": "Variant must be 'desktop' or 'server'."}
+    if act not in ("toggle", "start", "stop", "open"):
+        return {"ok": False, "error": "Action must be toggle, start, stop, or open."}
+
+    target_port = SERVER_PORT if v == "server" else DESKTOP_PORT
+    st = get_runtime_status(request_port=request_port)
+    running = st[v]["running"]
+    want_stop = act == "stop" or (act == "toggle" and running)
+
+    if want_stop:
+        if target_port == st["current_port"] and running:
+            return {
+                "ok": True,
+                "variant": v,
+                "action": "stopping",
+                "self_shutdown": True,
+                **st,
+            }
+        ps = (
+            f"Get-NetTCPConnection -LocalPort {target_port} -State Listen -ErrorAction SilentlyContinue "
+            "| ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"
+        )
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=8, creationflags=_win_no_window())
+        return {
+            "ok": True,
+            "variant": v,
+            "action": "stopped",
+            "self_shutdown": False,
+            **get_runtime_status(request_port=request_port),
+        }
+
+    if running:
+        if v == "server":
+            _open_server_browser(f"http://127.0.0.1:{target_port}/")
+        return {
+            "ok": True,
+            "variant": v,
+            "action": "already_running",
+            "self_shutdown": False,
+            **st,
+        }
+
+    cmd, cwd = _resolve_variant_command(v)
+    if not cmd:
+        return {"ok": False, "error": f"Could not find launcher for {v} variant."}
+
+    creation = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=creation)
+    return {
+        "ok": True,
+        "variant": v,
+        "action": "starting",
+        "self_shutdown": False,
+        **get_runtime_status(request_port=request_port),
+    }
