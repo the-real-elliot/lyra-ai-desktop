@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en" data-quality="balanced">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LYRA — Your AI Assistant</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23060608'/><circle cx='16' cy='16' r='7' fill='none' stroke='%23cbb38a' stroke-width='2.6'/></svg>" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="ambient-void" aria-hidden="true"></div>
+
+  <div class="hud-shell">
+    <!-- TOP BAR -->
+    <header class="hud-topbar">
+      <div class="top-left">
+        <div class="logo-block">
+          <div class="logo-text">L Y R A</div>
+          <div class="logo-sub">YOUR AI ASSISTANT</div>
+        </div>
+        <div class="tagline-stack">
+          <span>ALWAYS LISTENING</span>
+          <span>ALWAYS WITH YOU</span>
+        </div>
+        <div class="online-pill" id="gatewayPill">
+          <span class="dot"></span>
+          <span id="gatewayText">ONLINE</span>
+        </div>
+      </div>
+
+      <div class="top-right">
+        <div class="quality-switch" title="Adaptive Rendering Quality">
+          <button class="q-btn" data-q-btn="eco">ECO</button>
+          <button class="q-btn active" data-q-btn="balanced">BALANCED</button>
+          <button class="q-btn" data-q-btn="high">HIGH</button>
+        </div>
+
+        <div class="clock-block">
+          <div class="date-label" id="topDate">MON, 15 DEC 2026</div>
+          <div class="time-label" id="topClock">19:15</div>
+        </div>
+
+        <button class="voice-mode-btn" id="btnVoiceModeTop" title="Toggle Always-Listening Voice Mode">
+          <span class="bars"><i></i><i></i><i></i></span>
+          <span id="voiceStatusBadge">VOICE MODE : STANDBY</span>
+        </button>
+        <button class="stop-mini-btn" id="btnEmergencyStop" title="Stop Voice & Active Task (Esc)">STOP</button>
+      </div>
+    </header>
+
+    <!-- MAIN 3-COLUMN HUD -->
+    <div class="hud-body">
+      <!-- LEFT NAVIGATION RAIL -->
+      <aside class="left-hud">
+        <nav class="hud-nav" aria-label="Primary navigation">
+          <button class="nav-item active" data-view="home"><span class="nav-ico">⌂</span><span>Home</span></button>
+          <button class="nav-item" data-view="chat"><span class="nav-ico">💬</span><span>Chat</span></button>
+          <button class="nav-item" data-view="browser"><span class="nav-ico">🌐</span><span>Browser</span></button>
+          <button class="nav-item" data-view="voice"><span class="nav-ico">🎙</span><span>Voice</span></button>
+          <button class="nav-item" data-view="apps"><span class="nav-ico">⊞</span><span>Apps</span></button>
+          <button class="nav-item" data-view="notes"><span class="nav-ico">≡</span><span>Notes</span></button>
+          <button class="nav-item" data-view="settings"><span class="nav-ico">⚙</span><span>Settings</span></button>
+        </nav>
+
+        <div class="quote-card">
+          <p>"A SMALL HELP TODAY, A BRIGHTER YOU TOMORROW."</p>
+          <span>— LYRA</span>
+        </div>
+
+        <div class="lofi-card">
+          <div class="lofi-art" aria-hidden="true">♪</div>
+          <div class="lofi-meta">
+            <div class="lofi-title" id="lofiTitle">Midnight</div>
+            <div class="lofi-sub" id="lofiSub">Lo-fi Vibes</div>
+          </div>
+          <div class="lofi-ctrls">
+            <button id="btnLofiPrev" title="Previous">⏮</button>
+            <button id="btnLofiToggle" title="Play / Pause">▶</button>
+            <button id="btnLofiNext" title="Next">⏭</button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- CENTER CONTENT -->
+      <main class="center-hud">
+        <!-- HOME VIEW: PRE-RENDERED LAYERED 3D TITANIUM CORE -->
+        <section class="view-section active" id="view-home">
+          <div class="ring-center-stage">
+            <div class="core-assembly" id="lyraCore" data-core-state="idle">
+              <img id="coreLayerOuter" class="core-layer outer" src="/static/assets/core/core_outer.webp" alt="" decoding="async" />
+              <img id="coreLayerMid" class="core-layer mid" src="/static/assets/core/core_mid.webp" alt="" decoding="async" />
+              <img id="coreLayerInner" class="core-layer inner" src="/static/assets/core/core_inner.webp" alt="" decoding="async" />
+              <img id="coreLayerLight" class="core-layer light" src="/static/assets/core/core_studio_light.webp" alt="" decoding="async" />
+              <div class="core-center-caption">
+                <div class="ring-title">L Y R A</div>
+                <div class="ring-underline"></div>
+                <div class="core-state-tag" id="coreStateTag">IDLE</div>
+              </div>
+            </div>
+            <div class="ring-reply-preview" id="homeReplyPreview"></div>
+          </div>
+
+          <div class="home-bottom-stack">
+            <div class="wave-dots" id="waveDots" aria-hidden="true"></div>
+            <form class="command-pill" id="homeCommandForm">
+              <button type="button" class="pill-mic-btn" id="btnHomeMic" title="Speak (Alt+Space)">🎙</button>
+              <input id="homeInput" type="text" autocomplete="off" placeholder="I'm listening..." />
+              <button type="submit" class="pill-send-btn" id="btnHomeSend">Send</button>
+            </form>
+            <div class="mode-chips" id="modeChips">
+              <button class="mode-chip active" data-mode="companion">GENERAL</button>
+              <button class="mode-chip" data-mode="focused">GAMING</button>
+              <button class="mode-chip" data-mode="developer">CREATIVE</button>
+              <button class="mode-chip" data-mode="business">PRODUCTIVITY</button>
+              <button class="mode-chip" data-mode="custom">CUSTOM</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- CHAT VIEW -->
+        <section class="view-section glass-panel" id="view-chat">
+          <div class="panel-head">
+            <div class="row-gap">
+              <h2>Conversation</h2>
+              <button class="mini-btn" id="btnNewSession">+ New Chat</button>
+            </div>
+            <div class="row-gap">
+              <select id="chatSessionSelect" class="hud-select"></select>
+              <select id="chatAgentRole" class="hud-select">
+                <option value="orchestrator">Lyra Auto</option>
+                <option value="software_engineer">Engineer</option>
+                <option value="website_architect">Web Architect</option>
+                <option value="business_dev">BizDev</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="chat-feed" id="chatFeed"></div>
+          <div class="approval-stack" id="approvalStack"></div>
+
+          <form class="chat-compose" id="chatForm">
+            <button type="button" class="pill-mic-btn" id="btnChatMic" title="Voice Input">🎙</button>
+            <input id="chatInput" type="text" autocomplete="off" placeholder="Ask Lyra anything or tell her what to build..." />
+            <label class="chk-pill"><input type="checkbox" id="chkTeamMode" /> Team</label>
+            <button type="submit" class="pill-send-btn">Send</button>
+          </form>
+        </section>
+
+        <!-- IN-BUILT BROWSER & INSPECTION VIEW -->
+        <section class="view-section glass-panel" id="view-browser">
+          <div class="panel-head">
+            <div>
+              <h2>In-Built Browser &amp; Visual Inspector</h2>
+              <p class="sub">Headless Chrome/Edge browser controlled by you and LYRA — inspect layout, console errors &amp; screenshots.</p>
+            </div>
+            <div class="row-gap">
+              <button class="mini-btn" id="btnBrowserInspect">Run Full Inspection</button>
+              <button class="pill-send-btn" id="btnAskLyraFixBrowser">Ask LYRA to Fix</button>
+            </div>
+          </div>
+
+          <div class="row-gap mb-10">
+            <button class="mini-btn" id="btnBrowserBack">Back</button>
+            <button class="mini-btn" id="btnBrowserReload">Reload</button>
+            <input id="browserUrlInput" value="http://127.0.0.1:8765" placeholder="https://... or http://127.0.0.1:PORT" />
+            <label class="chk-pill"><input type="checkbox" id="chkBrowserMobile" /> 390px</label>
+            <button class="pill-send-btn" id="btnBrowserGo">Open</button>
+          </div>
+
+          <div class="browser-split">
+            <div class="browser-left">
+              <div class="status-strip">
+                <span id="browserPageMeta">Enter a URL and click Open or Run Full Inspection.</span>
+                <span class="tag-pill" id="browserAuditBadge">STANDBY</span>
+              </div>
+              <div class="browser-frame-box">
+                <img id="browserPreviewImg" class="browser-img" alt="In-built browser preview" />
+              </div>
+              <div class="row-gap mt-8">
+                <input id="browserSelectorInput" placeholder="CSS selector (optional)" style="max-width:170px" />
+                <input id="browserTypeInput" placeholder="Type text into page..." />
+                <button class="mini-btn" id="btnBrowserType">Type</button>
+                <button class="mini-btn" id="btnBrowserScrollUp">↑</button>
+                <button class="mini-btn" id="btnBrowserScrollDown">↓</button>
+              </div>
+            </div>
+
+            <div class="browser-right">
+              <div class="stats-grid-4 mb-10">
+                <div class="stat-box"><span>CONSOLE</span><strong id="bStatConsole">0</strong></div>
+                <div class="stat-box"><span>HTTP ERR</span><strong id="bStatHttp">0</strong></div>
+                <div class="stat-box"><span>BROKEN IMG</span><strong id="bStatImgs">0</strong></div>
+                <div class="stat-box"><span>OVERFLOW</span><strong id="bStatOverflow">0px</strong></div>
+              </div>
+              <div class="sec-label">AUDIT LOG</div>
+              <div class="scroll-list" id="browserIssuesList" style="max-height:200px"></div>
+              <div class="sec-label mt-8">MOBILE &amp; PAGE TEXT</div>
+              <div id="browserMobileBox" class="sub">Run inspection to verify desktop &amp; mobile layout.</div>
+              <pre class="code-preview" id="browserTextPreview"></pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- VOICE VIEW -->
+        <section class="view-section glass-panel" id="view-voice">
+          <div class="panel-head">
+            <div>
+              <h2>Feminine Voice &amp; ElevenLabs Controls</h2>
+              <p class="sub">Clear girl feminine voice powered by ElevenLabs with instant interrupt &amp; automatic fallback.</p>
+            </div>
+            <span class="tag-pill" id="elStatusBadge">Checking...</span>
+          </div>
+
+          <div class="two-col">
+            <div class="inner-card">
+              <h3>Voice Controls</h3>
+              <div class="form-col">
+                <label>Voice Engine Choice
+                  <select id="voiceChoiceSelect"></select>
+                </label>
+                <label>Speaking Speed (<span id="voiceRateVal">1.00</span>x)
+                  <input id="voiceRateRange" type="range" min="0.80" max="1.20" step="0.05" value="1.00" />
+                </label>
+                <div class="row-gap">
+                  <label class="chk-pill"><input type="checkbox" id="chkSpeakReplies" checked /> Speak Replies</label>
+                  <button class="mini-btn" id="btnMuteToggle">Audio On</button>
+                  <button class="mini-btn" id="btnContinuousMic">Hands-Free Off</button>
+                </div>
+                <div class="row-gap mt-8">
+                  <input id="voiceTestInput" value="Hey! Everything on your PC is ready whenever you need me." />
+                  <button class="pill-send-btn" id="btnTestVoice">Test Voice</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="inner-card">
+              <h3>Live Voice Transcript</h3>
+              <p class="sub" id="liveTranscriptText">Press Alt + Space or toggle Hands-Free Voice anytime.</p>
+              <div class="row-gap mt-8">
+                <button class="mini-btn" id="btnVoiceStartOnce">Listen Once</button>
+                <button class="stop-mini-btn" id="btnVoiceStopNow">Stop Speaking</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- APPS / WORKSPACE / AUTOMATIONS VIEW -->
+        <section class="view-section glass-panel" id="view-apps">
+          <div class="panel-head">
+            <h2>Apps, Workspace IDE &amp; Automations</h2>
+            <div class="subtab-row">
+              <button class="mini-btn active" data-app-tab="launcher">Launcher &amp; Workflows</button>
+              <button class="mini-btn" data-app-tab="ide">Code &amp; Terminal</button>
+              <button class="mini-btn" data-app-tab="tasks">Tasks &amp; Agents</button>
+            </div>
+          </div>
+
+          <div class="subview active" id="app-launcher">
+            <div class="two-col">
+              <div class="inner-card">
+                <h3>Quick Desktop Apps</h3>
+                <div class="row-gap mb-10">
+                  <input id="appLaunchInput" placeholder="code, chrome, explorer, notepad..." />
+                  <button class="pill-send-btn" id="btnLaunchApp">Open</button>
+                </div>
+                <div class="row-gap wrap">
+                  <button class="mini-btn" data-quick-app="code">VS Code</button>
+                  <button class="mini-btn" data-quick-app="chrome">Chrome</button>
+                  <button class="mini-btn" data-quick-app="explorer">Explorer</button>
+                  <button class="mini-btn" data-quick-app="notepad">Notepad</button>
+                </div>
+              </div>
+              <div class="inner-card">
+                <h3>Natural Language Automation</h3>
+                <div class="row-gap mb-10">
+                  <input id="wfNlInput" placeholder='e.g. "Every morning organize downloads cleanly"' />
+                  <button class="pill-send-btn" id="btnBuildWorkflow">Create</button>
+                </div>
+                <div class="scroll-list" id="workflowList" style="max-height:190px"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="subview" id="app-ide">
+            <div class="ide-split">
+              <div class="inner-card ide-files" id="workspaceTree"></div>
+              <div class="ide-main">
+                <div class="row-gap mb-10">
+                  <span id="activeFilePath" class="sub" style="flex:1">Select a file...</span>
+                  <button class="mini-btn" id="btnRefreshTree">Refresh</button>
+                  <button class="pill-send-btn" id="btnSaveFile">Save</button>
+                </div>
+                <textarea id="codeEditor" class="code-box" spellcheck="false"></textarea>
+                <div class="row-gap mt-8">
+                  <input id="termCmdInput" placeholder="PowerShell command..." />
+                  <button class="mini-btn" id="btnRunTerm">Run</button>
+                </div>
+                <pre class="code-preview" id="termOut"></pre>
+              </div>
+            </div>
+          </div>
+
+          <div class="subview" id="app-tasks">
+            <div class="two-col">
+              <div class="inner-card">
+                <h3>Queue Background Task</h3>
+                <div class="form-col">
+                  <input id="taskTitle" placeholder="Task title" />
+                  <textarea id="taskPrompt" rows="2" placeholder="Instruction..."></textarea>
+                  <button class="pill-send-btn" id="btnAddTask">Queue Task</button>
+                </div>
+                <div class="scroll-list mt-8" id="taskList" style="max-height:170px"></div>
+              </div>
+              <div class="inner-card">
+                <h3>Agents (<span id="agentCount">0</span>)</h3>
+                <div class="scroll-list" id="agentGrid" style="max-height:240px"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- NOTES / MEMORY / CRM VIEW -->
+        <section class="view-section glass-panel" id="view-notes">
+          <div class="panel-head">
+            <h2>Notes, Persistent Memory &amp; CRM</h2>
+            <div class="subtab-row">
+              <button class="mini-btn active" data-notes-tab="mem">Memory &amp; Notes</button>
+              <button class="mini-btn" data-notes-tab="crm">CRM &amp; Gmail</button>
+              <button class="mini-btn" data-notes-tab="audit">Audit Log</button>
+            </div>
+          </div>
+
+          <div class="subview active" id="notes-mem">
+            <div class="two-col">
+              <div class="inner-card">
+                <h3>Save Note / Memory</h3>
+                <div class="form-col">
+                  <select id="memScope">
+                    <option value="user_preference">Preference / Note</option>
+                    <option value="project_context">Project Context</option>
+                    <option value="coding_convention">Coding Rule</option>
+                    <option value="business_info">Business Info</option>
+                  </select>
+                  <input id="memTitle" placeholder="Title" />
+                  <textarea id="memContent" rows="3" placeholder="Content..."></textarea>
+                  <button class="pill-send-btn" id="btnAddMemory">Save</button>
+                </div>
+              </div>
+              <div class="inner-card">
+                <div class="row-gap mb-10">
+                  <input id="memSearchInput" placeholder="Search memories..." />
+                  <button class="mini-btn" id="btnSearchMemory">Search</button>
+                </div>
+                <div class="scroll-list" id="memoryList" style="max-height:260px"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="subview" id="notes-crm">
+            <div class="two-col">
+              <div class="inner-card">
+                <h3>Leads Pipeline</h3>
+                <div class="row-gap mb-10">
+                  <input id="leadCompany" placeholder="Company name" />
+                  <input id="leadEmail" placeholder="Email" />
+                  <button class="pill-send-btn" id="btnAddLead">Add</button>
+                </div>
+                <div class="scroll-list" id="crmLeadList" style="max-height:210px"></div>
+              </div>
+              <div class="inner-card">
+                <h3>Gmail Outreach <span class="tag-pill" id="gmailStatusBadge">Checking...</span></h3>
+                <div class="form-col">
+                  <input id="gmailTo" placeholder="to@company.com" />
+                  <input id="gmailSubject" placeholder="Subject" />
+                  <textarea id="gmailBody" rows="3" placeholder="Message..."></textarea>
+                  <div class="row-gap">
+                    <button class="mini-btn" id="btnConnectGmail">Connect Gmail</button>
+                    <button class="pill-send-btn" id="btnSendGmail">Send (Approval)</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="subview" id="notes-audit">
+            <div class="scroll-list" id="auditList" style="max-height:340px"></div>
+          </div>
+        </section>
+
+        <!-- SETTINGS VIEW -->
+        <section class="view-section glass-panel" id="view-settings">
+          <div class="panel-head">
+            <div>
+              <h2>Settings — ElevenLabs Voice, Quality &amp; FreeLLMAPI</h2>
+              <p class="sub">Credentials stay stored safely on backend only.</p>
+            </div>
+            <button class="pill-send-btn" id="btnSaveSettings">Save Configuration</button>
+          </div>
+          <div class="two-col">
+            <div class="inner-card">
+              <h3>ElevenLabs Feminine Voice &amp; Adaptive Quality</h3>
+              <div class="form-col">
+                <label>Voice ID / Character
+                  <select id="setElVoiceId">
+                    <option value="FGY2WhTYpPnrIDTdsKH5">Laura — Bright Girl Feminine (Recommended)</option>
+                    <option value="EXAVITQu4vr4xnSDxMaL">Sarah — Soft Warm Feminine</option>
+                    <option value="Xb7hH8MSUJpSbSDYk0k2">Alice — Clear Friendly Feminine</option>
+                    <option value="PJVnSwEv2rcQhD2Eh8hi">Hizume (Paid ElevenLabs Plan Only)</option>
+                  </select>
+                </label>
+                <label>ElevenLabs Model
+                  <select id="setElModelId">
+                    <option value="eleven_flash_v2_5">eleven_flash_v2_5 (~75ms Low Latency)</option>
+                    <option value="eleven_multilingual_v2">eleven_multilingual_v2 (High Fidelity)</option>
+                  </select>
+                </label>
+                <label>ElevenLabs API Key (saved: <span id="elMaskedKeyLabel">not set</span>)
+                  <input id="setElApiKey" type="password" placeholder="Leave blank to keep existing key" />
+                </label>
+                <label>Adaptive Visual Quality Profile
+                  <select id="setQualityProfile">
+                    <option value="eco">ECO (Low-end laptops — 360px pre-rendered WebP, minimal motion)</option>
+                    <option value="balanced">BALANCED (Smooth GPU CSS layers, crisp 720px WebP)</option>
+                    <option value="high">HIGH QUALITY (Full multi-layer motion &amp; studio contrast)</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div class="inner-card">
+              <h3>FreeLLMAPI &amp; Workspace</h3>
+              <div class="form-col">
+                <label>API Endpoint URL <input id="setBaseUrl" /></label>
+                <label>Model Router <input id="setModel" /></label>
+                <label>Update API Key (saved: <span id="maskedKeyLabel">...</span>)
+                  <input id="setApiKey" type="password" placeholder="Leave blank to keep existing key" />
+                </label>
+                <div class="row-gap">
+                  <label style="flex:1">Workspace <input id="setWorkspace" /></label>
+                  <label style="width:110px">Max Steps (0=∞) <input id="setMaxSteps" type="number" min="0" value="0" /></label>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- RIGHT TELEMETRY HUD -->
+      <aside class="right-hud">
+        <div class="hud-card">
+          <div class="card-title">SYSTEM STATUS</div>
+          <div class="rings-grid">
+            <div class="gauge"><svg viewBox="0 0 56 56"><circle class="g-bg" cx="28" cy="28" r="22"/><circle class="g-fg" id="gCpu" cx="28" cy="28" r="22"/></svg><span class="g-val" id="telCpu">--%</span><label>CPU</label></div>
+            <div class="gauge"><svg viewBox="0 0 56 56"><circle class="g-bg" cx="28" cy="28" r="22"/><circle class="g-fg" id="gGpu" cx="28" cy="28" r="22"/></svg><span class="g-val" id="telGpu">--%</span><label>GPU</label></div>
+            <div class="gauge"><svg viewBox="0 0 56 56"><circle class="g-bg" cx="28" cy="28" r="22"/><circle class="g-fg" id="gRam" cx="28" cy="28" r="22"/></svg><span class="g-val" id="telRam">--%</span><label>RAM</label></div>
+            <div class="gauge"><svg viewBox="0 0 56 56"><circle class="g-bg" cx="28" cy="28" r="22"/><circle class="g-fg" id="gDisk" cx="28" cy="28" r="22"/></svg><span class="g-val" id="telDisk">--%</span><label>STORAGE</label></div>
+          </div>
+        </div>
+
+        <div class="hud-card flex-grow">
+          <div class="card-title">RECENT ACTIVITY</div>
+          <div class="activity-feed" id="activityFeed"></div>
+        </div>
+
+        <div class="greeting-card">
+          <div class="greet-icon">☾</div>
+          <div>
+            <div class="greet-title" id="greetTitle">Good Evening</div>
+            <div class="greet-sub">Let's make today productive.</div>
+          </div>
+        </div>
+
+        <div class="shortcut-card">
+          PRESS <kbd>Alt</kbd> + <kbd>Space</kbd> TO TALK
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack"></div>
+
+  <script src="/static/lofi_player.js"></script>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

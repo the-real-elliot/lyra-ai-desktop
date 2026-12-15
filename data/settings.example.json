@@ -1,0 +1,15 @@
+{
+  "base_url": "http://127.0.0.1:31415/v1",
+  "api_key": "YOUR_FREELLMAPI_KEY_HERE",
+  "model": "auto:reliable",
+  "workspace": "./workspace",
+  "authorized_dirs": [],
+  "auto_approve": true,
+  "tool_mode": "auto",
+  "max_steps": 0,
+  "max_tokens": 8192,
+  "temperature": 0.2,
+  "working_hours": "24/7",
+  "cpu_limit_pct": 90,
+  "preset": "pc_operator"
+}

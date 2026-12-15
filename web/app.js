@@ -1,0 +1,764 @@
+import { LyraVoiceEngine } from "/static/voice_engine.js";
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+const CIRCUMFERENCE = 138.2;
+
+const state = {
+  activeView: "home",
+  activeSessionId: null,
+  sessions: [],
+  running: false,
+  streamAbort: null,
+  quality: "balanced",
+  activeFilePath: "",
+  lastBrowserSnapshot: null,
+  lastBrowserViewport: { width: 1440, height: 900 },
+  lastTelemetry: {},
+  telemetryTimer: null,
+};
+
+function setCoreVisualState(nextState, audioLevel = 0) {
+  const core = $("#lyraCore");
+  const tag = $("#coreStateTag");
+  const inner = $("#coreLayerInner");
+  if (!core) return;
+  const normalized = nextState || "idle";
+  core.setAttribute("data-core-state", normalized);
+  if (tag) tag.textContent = normalized.toUpperCase();
+  if (inner) {
+    if (state.quality !== "eco" && normalized === "speaking" && audioLevel > 0.02) {
+      const s = 1 + Math.min(0.06, audioLevel * 0.075);
+      inner.style.transform = `scale(${s.toFixed(3)})`;
+    } else if (inner.style.transform) {
+      inner.style.transform = "";
+    }
+  }
+}
+
+function detectRecommendedQuality() {
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    return "eco";
+  }
+  const cores = navigator.hardwareConcurrency || 4;
+  const ramGb = navigator.deviceMemory || 4;
+  if (cores <= 4 || ramGb <= 4) return "eco";
+  if (cores >= 8 && ramGb >= 16) return "high";
+  return "balanced";
+}
+
+function applyQualityProfile(q, persist = true) {
+  const normalized = q === "eco" || q === "low" ? "eco" : q === "high" || q === "ultra" ? "high" : "balanced";
+  state.quality = normalized;
+  document.documentElement.setAttribute("data-quality", normalized);
+
+  $$("[data-q-btn]").forEach((b) => b.classList.toggle("active", b.dataset.qBtn === normalized));
+  const sel = $("#setQualityProfile");
+  if (sel) sel.value = normalized;
+
+  const prefix = normalized === "eco" ? "/static/assets/core/eco" : "/static/assets/core";
+  const layers = [
+    ["#coreLayerOuter", "core_outer.webp"],
+    ["#coreLayerMid", "core_mid.webp"],
+    ["#coreLayerInner", "core_inner.webp"],
+    ["#coreLayerLight", "core_studio_light.webp"],
+  ];
+  for (const [id, file] of layers) {
+    const el = $(id);
+    if (el && el.getAttribute("src") !== `${prefix}/${file}`) {
+      el.setAttribute("src", `${prefix}/${file}`);
+    }
+  }
+
+  startTelemetryLoop();
+
+  if (persist) {
+    localStorage.setItem("lyra_quality_chosen", normalized);
+    apiJson("/api/ui-prefs", {
+      method: "POST",
+      body: JSON.stringify({ graphics_profile: normalized, reduced_motion: normalized === "eco" }),
+    }).catch(() => {});
+  }
+}
+
+const voice = new LyraVoiceEngine({
+  onStateChange(vState) {
+    setCoreVisualState(vState === "paused" ? "idle" : vState);
+    const active = vState === "listening" || vState === "speaking";
+    $("#btnVoiceModeTop").classList.toggle("active", voice.alwaysListen || active);
+    $("#voiceStatusBadge").textContent =
+      vState === "speaking"
+        ? "VOICE MODE : SPEAKING"
+        : voice.alwaysListen || vState === "listening"
+        ? "VOICE MODE : ACTIVE"
+        : "VOICE MODE : STANDBY";
+
+    const micActive = voice.alwaysListen || vState === "listening";
+    $("#btnHomeMic").classList.toggle("active", micActive);
+    $("#btnChatMic").classList.toggle("active", micActive);
+    $("#btnContinuousMic").textContent = voice.alwaysListen ? "Hands-Free On" : "Hands-Free Off";
+    if (!active && !state.running) {
+      $("#liveTranscriptText").textContent = "Press Alt + Space or toggle Hands-Free Voice anytime.";
+    }
+  },
+  onTranscript(text, isFinal) {
+    $("#liveTranscriptText").textContent = isFinal ? `Heard: "${text}"` : `... ${text}`;
+    if (state.activeView === "home") $("#homeInput").value = text;
+  },
+  onFinalSpeech(prompt) {
+    sendChat(prompt);
+  },
+  onInterrupt() {
+    if (state.running) stopActiveRun(false);
+    pushActivity("Voice stopped", "now");
+  },
+  onAudioLevel(micRms, ttsLvl) {
+    const lvl = Math.min(1, Math.max(micRms * 3.5, ttsLvl));
+    if (voice.state === "speaking") {
+      setCoreVisualState("speaking", lvl);
+    }
+    if (state.quality !== "eco") {
+      const bars = $$("#waveDots span");
+      bars.forEach((b, i) => {
+        const h = lvl > 0.02 ? Math.max(3, Math.min(12, Math.round(3 + lvl * (7 + ((i * 5) % 8))))) : 3;
+        b.style.height = `${h}px`;
+      });
+    }
+  },
+  onError(msg) {
+    toast(msg);
+  },
+});
+
+async function apiJson(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function toast(msg) {
+  const row = document.createElement("div");
+  row.className = "toast";
+  row.textContent = msg;
+  $("#toastStack").appendChild(row);
+  setTimeout(() => row.remove(), 3200);
+}
+
+function pushActivity(text, ts = "") {
+  const t = ts || new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const row = document.createElement("div");
+  row.className = "act-row";
+  row.innerHTML = `<span></span><span>${t}</span>`;
+  row.firstElementChild.textContent = text;
+  const feed = $("#activityFeed");
+  feed.prepend(row);
+  while (feed.children.length > 18) feed.lastChild.remove();
+}
+
+function syncCoreVisibilityPause() {
+  const core = $("#lyraCore");
+  if (!core) return;
+  const shouldPause = document.hidden || state.activeView !== "home" || state.quality === "eco";
+  core.classList.toggle("paused", shouldPause);
+}
+
+function switchView(view) {
+  state.activeView = view;
+  $$(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+  $$(".view-section").forEach((v) => v.classList.toggle("active", v.id === `view-${view}`));
+  syncCoreVisibilityPause();
+  if (view === "browser") loadBrowserState();
+  if (view === "apps") {
+    loadWorkflows();
+    loadTasksAndAgents();
+  }
+  if (view === "notes") {
+    loadMemories();
+    loadCrmAndGmail();
+  }
+}
+
+/* ---------- CHAT & STREAM ---------- */
+
+function buildWaveDots() {
+  const wrap = $("#waveDots");
+  wrap.innerHTML = "";
+  for (let i = 0; i < 28; i++) wrap.appendChild(document.createElement("span"));
+}
+
+async function loadSessions() {
+  const data = await apiJson("/api/sessions");
+  state.sessions = data.sessions || [];
+  if (!state.activeSessionId && state.sessions.length) {
+    state.activeSessionId = state.sessions[0].id;
+  } else if (!state.sessions.length) {
+    const created = await apiJson("/api/sessions", { method: "POST", body: JSON.stringify({ title: "New Chat" }) });
+    state.sessions = [created.session];
+    state.activeSessionId = created.session.id;
+  }
+  const sel = $("#chatSessionSelect");
+  sel.innerHTML = state.sessions.map((s) => `<option value="${s.id}">${s.title || "Chat"}</option>`).join("");
+  sel.value = state.activeSessionId;
+  await loadActiveSession();
+}
+
+async function loadActiveSession() {
+  if (!state.activeSessionId) return;
+  const data = await apiJson(`/api/sessions/${state.activeSessionId}`);
+  const feed = $("#chatFeed");
+  feed.innerHTML = "";
+  const msgs = data.session?.ui_messages || [];
+  if (!msgs.length) {
+    appendChat("assistant", "Hey! Systems are online. What can I help you build or run today?", "ready");
+    return;
+  }
+  for (const m of msgs) {
+    appendChat(m.role === "user" ? "user" : "assistant", m.content, m.routed_via || "");
+  }
+}
+
+function appendChat(role, content, meta = "") {
+  const feed = $("#chatFeed");
+  const msg = document.createElement("div");
+  msg.className = `msg ${role}`;
+  msg.innerHTML = `<div class="msg-head"><span>${role === "user" ? "YOU" : "LYRA"}</span><span></span></div><div></div>`;
+  msg.querySelector(".msg-head span:last-child").textContent = meta;
+  msg.lastElementChild.textContent = content || "";
+  feed.appendChild(msg);
+  feed.scrollTop = feed.scrollHeight;
+}
+
+async function sendChat(rawText) {
+  const text = (rawText || "").trim();
+  if (!text) return;
+  if (state.running) stopActiveRun(false);
+  if (!state.activeSessionId) await loadSessions();
+
+  $("#homeInput").value = "";
+  $("#chatInput").value = "";
+  appendChat("user", text);
+
+  state.running = true;
+  setCoreVisualState("thinking");
+  const abortCtrl = new AbortController();
+  state.streamAbort = abortCtrl;
+  pushActivity(text.slice(0, 32));
+
+  let replyText = "";
+  let replyEmo = "cute";
+
+  try {
+    const res = await fetch("/api/chat/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: abortCtrl.signal,
+      body: JSON.stringify({
+        session_id: state.activeSessionId,
+        message: text,
+        agent_role: $("#chatAgentRole")?.value || "orchestrator",
+        team_mode: Boolean($("#chkTeamMode")?.checked),
+      }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        let ev;
+        try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+        if (ev.type === "tool_call") {
+          pushActivity(`${ev.name}`);
+        } else if (ev.type === "approval_required") {
+          renderApprovalCard(ev);
+          switchView("chat");
+        } else if (ev.type === "assistant_message") {
+          replyText = ev.content || "";
+          replyEmo = ev.emotion || "cute";
+          appendChat("assistant", replyText, ev.routed_via || "");
+          const preview = $("#homeReplyPreview");
+          preview.textContent = replyText.length > 180 ? replyText.slice(0, 177) + "..." : replyText;
+          preview.classList.add("show");
+        } else if (ev.type === "error") {
+          appendChat("assistant", `Error: ${ev.message}`, "error");
+          setCoreVisualState("offline");
+        }
+      }
+    }
+
+    if (replyText && voice.enabled && !voice.muted && !abortCtrl.signal.aborted) {
+      await voice.speak(replyText, { emotion: replyEmo, userPrompt: text });
+    } else {
+      setCoreVisualState(voice.alwaysListen ? "listening" : "idle");
+    }
+  } catch (err) {
+    if (!abortCtrl.signal.aborted) {
+      toast(`Chat error: ${err.message}`);
+      appendChat("assistant", `Error: ${err.message}`, "error");
+      setCoreVisualState("offline");
+    }
+  } finally {
+    state.running = false;
+    state.streamAbort = null;
+  }
+}
+
+function renderApprovalCard(ev) {
+  const stack = $("#approvalStack");
+  const card = document.createElement("div");
+  card.className = "list-row";
+  card.innerHTML = `<span>Approve <b>${ev.name}</b>? ${ev.reason || ""}</span><div class="row-gap"><button class="pill-send-btn">Approve</button><button class="stop-mini-btn">Reject</button></div>`;
+  const [okBtn, rejBtn] = card.querySelectorAll("button");
+  okBtn.onclick = async () => {
+    await apiJson("/api/chat/approve", { method: "POST", body: JSON.stringify({ session_id: state.activeSessionId, approval_id: ev.approval_id, approved: true }) });
+    card.remove();
+  };
+  rejBtn.onclick = async () => {
+    await apiJson("/api/chat/approve", { method: "POST", body: JSON.stringify({ session_id: state.activeSessionId, approval_id: ev.approval_id, approved: false }) });
+    card.remove();
+  };
+  stack.appendChild(card);
+}
+
+function stopActiveRun(alsoStopVoice = true) {
+  if (alsoStopVoice) voice.interruptNow("user-stop");
+  if (state.streamAbort) {
+    try { state.streamAbort.abort(); } catch {}
+    state.streamAbort = null;
+  }
+  if (state.activeSessionId) {
+    apiJson("/api/chat/stop", { method: "POST", body: JSON.stringify({ session_id: state.activeSessionId }) }).catch(() => {});
+  }
+  state.running = false;
+  setCoreVisualState(voice.alwaysListen ? "listening" : "idle");
+}
+
+/* ---------- IN-BUILT BROWSER INSPECTOR ---------- */
+
+async function loadBrowserState() {
+  try { renderBrowserSnapshot(await apiJson("/api/browser/state")); } catch {}
+}
+
+async function browserNavigate(url) {
+  const target = (url || "").trim();
+  if (!target) return;
+  $("#browserAuditBadge").textContent = "LOADING";
+  renderBrowserSnapshot(await apiJson("/api/browser/navigate", {
+    method: "POST",
+    body: JSON.stringify({ url: target, mobile: Boolean($("#chkBrowserMobile").checked) }),
+  }));
+}
+
+async function browserInspect(url) {
+  $("#browserAuditBadge").textContent = "INSPECTING";
+  renderBrowserSnapshot(await apiJson("/api/browser/inspect", {
+    method: "POST",
+    body: JSON.stringify({ url: (url || "").trim(), check_mobile: true }),
+  }));
+}
+
+function renderBrowserSnapshot(data) {
+  if (!data) return;
+  state.lastBrowserSnapshot = data;
+  if (data.viewport) state.lastBrowserViewport = data.viewport;
+  if (data.error) {
+    $("#browserAuditBadge").textContent = "ERROR";
+    toast(`Browser: ${data.error}`);
+    return;
+  }
+  if (data.url) $("#browserUrlInput").value = data.url;
+  $("#browserPageMeta").textContent = data.active === false
+    ? `Ready (${data.chromium_path || "System Chromium"})`
+    : `${data.title || "(page)"} — ${data.url || ""}`;
+  if (data.screenshot_url) $("#browserPreviewImg").src = data.screenshot_url;
+
+  $("#bStatConsole").textContent = String((data.console_errors || []).length + (data.page_errors || []).length);
+  $("#bStatHttp").textContent = String((data.failed_requests || []).length);
+  $("#bStatImgs").textContent = String((data.broken_images || []).length);
+  $("#bStatOverflow").textContent = `${data.horizontal_overflow_px || 0}px`;
+
+  const badge = $("#browserAuditBadge");
+  if (typeof data.audit_passed === "boolean") {
+    badge.textContent = data.audit_passed ? "PASSED" : "ISSUES FOUND";
+    badge.classList.toggle("live", data.audit_passed);
+  } else if (data.active !== false) {
+    badge.textContent = "READY";
+  }
+
+  const issues = data.issues || [];
+  $("#browserIssuesList").innerHTML = !issues.length
+    ? '<div class="sub">Zero console errors or layout issues detected.</div>'
+    : issues.map((i) => `<div class="list-row"><span><b>[${i.severity}] ${i.kind}</b>: ${i.detail}</span></div>`).join("");
+  if (data.mobile) {
+    $("#browserMobileBox").innerHTML = `Mobile 390px overflow: <b>${data.mobile.horizontal_overflow_px}px</b> · <a href="${data.mobile.screenshot_url}" target="_blank" style="color:var(--champagne)">Mobile PNG</a>`;
+  }
+  $("#browserTextPreview").textContent = data.visible_text_preview || "";
+}
+
+/* ---------- TELEMETRY (DELTA-ONLY DOM UPDATES) & SECONDARY VIEWS ---------- */
+
+function setRingIfChanged(key, id, valEl, pct) {
+  const n = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  if (state.lastTelemetry[key] === n) return;
+  state.lastTelemetry[key] = n;
+  $(id).style.strokeDashoffset = String(CIRCUMFERENCE * (1 - n / 100));
+  $(valEl).textContent = `${n}%`;
+}
+
+async function pollTelemetry() {
+  if (document.hidden) return;
+  try {
+    const t = await apiJson("/api/telemetry");
+    setRingIfChanged("cpu", "#gCpu", "#telCpu", t.cpu_pct);
+    setRingIfChanged("gpu", "#gGpu", "#telGpu", t.gpu_pct);
+    setRingIfChanged("ram", "#gRam", "#telRam", t.ram_pct);
+    setRingIfChanged("disk", "#gDisk", "#telDisk", t.storage_pct ?? t.disk_pct);
+  } catch {}
+}
+
+function startTelemetryLoop() {
+  if (state.telemetryTimer) clearInterval(state.telemetryTimer);
+  pollTelemetry();
+  const interval = state.quality === "eco" ? 12000 : 4500;
+  state.telemetryTimer = setInterval(pollTelemetry, interval);
+}
+
+async function checkHealth() {
+  try {
+    const h = await apiJson("/api/health");
+    const ok = Boolean(h.gateway_ok ?? h.ok ?? true);
+    $("#gatewayPill").classList.toggle("offline", !ok);
+    const count = h.models_count ? ` · ${h.models_count}` : "";
+    $("#gatewayText").textContent = ok ? `ONLINE${count}` : "OFFLINE";
+    if (!ok && !voice.state?.startsWith("speaking")) setCoreVisualState("offline");
+  } catch {
+    $("#gatewayPill").classList.add("offline");
+    $("#gatewayText").textContent = "OFFLINE";
+    setCoreVisualState("offline");
+  }
+}
+
+async function loadWorkflows() {
+  const d = await apiJson("/api/workflows");
+  const list = $("#workflowList");
+  list.innerHTML = (d.workflows || []).map((w) => `<div class="list-row"><span>${w.name} (${w.trigger_type})</span><button class="mini-btn" data-run-wf="${w.id}">Run</button></div>`).join("") || '<div class="sub">No workflows yet.</div>';
+  $$("[data-run-wf]").forEach((b) => (b.onclick = () => apiJson(`/api/workflows/${b.dataset.runWf}/run`, { method: "POST" })));
+}
+
+async function loadTasksAndAgents() {
+  const [tData, aData] = await Promise.all([apiJson("/api/tasks"), apiJson("/api/agents")]);
+  $("#taskList").innerHTML = (tData.tasks || []).slice(0, 8).map((t) => `<div class="list-row"><span>${t.title || t.prompt.slice(0, 34)}</span><span class="tag-pill">${t.status}</span></div>`).join("") || '<div class="sub">No tasks queued.</div>';
+  const agents = aData.agents || [];
+  $("#agentCount").textContent = String(agents.length);
+  $("#agentGrid").innerHTML = agents.map((a) => `<div class="list-row"><span><b>${a.name || a.id}</b> — ${a.specialty || ""}</span></div>`).join("");
+}
+
+async function loadWorkspaceTree() {
+  const data = await apiJson("/api/workspace/tree");
+  const tree = $("#workspaceTree");
+  tree.innerHTML = "";
+  function walk(nodes, depth = 0) {
+    for (const n of nodes || []) {
+      const btn = document.createElement("button");
+      btn.className = "tree-btn";
+      btn.style.paddingLeft = `${4 + depth * 10}px`;
+      btn.textContent = (n.type === "dir" ? "▸ " : "  ") + n.name;
+      if (n.type !== "dir") {
+        btn.onclick = async () => {
+          const f = await apiJson(`/api/workspace/file?path=${encodeURIComponent(n.path)}`);
+          state.activeFilePath = n.path;
+          $("#activeFilePath").textContent = n.path;
+          $("#codeEditor").value = f.content || "";
+        };
+      }
+      tree.appendChild(btn);
+      if (n.children) walk(n.children, depth + 1);
+    }
+  }
+  walk(data.tree);
+}
+
+async function loadMemories(q = "") {
+  const [mData, aData] = await Promise.all([apiJson(`/api/memory?query=${encodeURIComponent(q)}`), apiJson("/api/audit?limit=30")]);
+  $("#memoryList").innerHTML = (mData.memories || []).map((m) => `<div class="list-row"><span><b>${m.title}</b>: ${m.content.slice(0, 60)}</span><button class="stop-mini-btn" data-del-mem="${m.id}">×</button></div>`).join("") || '<div class="sub">No saved memories.</div>';
+  $$("[data-del-mem]").forEach((b) => (b.onclick = async () => { await apiJson(`/api/memory/${b.dataset.delMem}`, { method: "DELETE" }); loadMemories($("#memSearchInput").value); }));
+  $("#auditList").innerHTML = (aData.logs || []).map((l) => `<div class="list-row"><span><b>${l.action}</b> (${l.status}) — ${l.target || ""}</span></div>`).join("");
+}
+
+async function loadCrmAndGmail() {
+  const [leads, gmail] = await Promise.all([apiJson("/api/crm/leads"), apiJson("/api/gmail/status")]);
+  $("#crmLeadList").innerHTML = (leads.leads || []).map((l) => `<div class="list-row"><span>${l.company} (${l.stage})</span></div>`).join("") || '<div class="sub">No leads yet.</div>';
+  $("#gmailStatusBadge").textContent = gmail.connected ? `Connected (${gmail.email})` : "Not Connected";
+}
+
+/* ---------- CONFIG ---------- */
+
+async function loadAllConfig() {
+  const [settings, pers, voiceCfg, prefs, cat] = await Promise.all([
+    apiJson("/api/settings"),
+    apiJson("/api/personality"),
+    apiJson("/api/voice/config"),
+    apiJson("/api/ui-prefs"),
+    apiJson("/api/voice/catalog"),
+  ]);
+
+  voice.enabled = settings.voice_output !== false;
+  voice.voiceRate = Number(settings.voice_rate ?? 1.0);
+  voice.voiceName = voiceCfg.elevenlabs_voice_id || "FGY2WhTYpPnrIDTdsKH5";
+
+  $("#chkSpeakReplies").checked = voice.enabled;
+  $("#voiceRateRange").value = voice.voiceRate;
+  $("#voiceRateVal").textContent = voice.voiceRate.toFixed(2);
+
+  $("#voiceChoiceSelect").innerHTML = (cat.voices || [])
+    .map((v) => `<option value="${v.name}">${v.label || v.name}</option>`)
+    .join("");
+  $("#voiceChoiceSelect").value = voice.voiceName;
+
+  $("#setElVoiceId").value = voiceCfg.elevenlabs_voice_id || "FGY2WhTYpPnrIDTdsKH5";
+  $("#setElModelId").value = voiceCfg.elevenlabs_model_id || "eleven_flash_v2_5";
+  $("#elMaskedKeyLabel").textContent = voiceCfg.has_elevenlabs_key ? voiceCfg.elevenlabs_key_masked : "not set";
+  $("#elStatusBadge").textContent = voiceCfg.has_elevenlabs_key ? "ElevenLabs Active" : "Fallback Mode";
+  $("#elStatusBadge").classList.toggle("live", Boolean(voiceCfg.has_elevenlabs_key));
+
+  $("#setBaseUrl").value = settings.base_url || "";
+  $("#setModel").value = settings.model || "auto:reliable";
+  $("#setWorkspace").value = settings.workspace || "";
+  $("#setMaxSteps").value = settings.max_steps ?? 0;
+  $("#maskedKeyLabel").textContent = settings.api_key_masked || "preserved";
+
+  // Adaptive quality selection on first launch if not manually chosen yet
+  const chosenLocal = localStorage.getItem("lyra_quality_chosen");
+  const backendPref = prefs.graphics_profile;
+  const initialQ = chosenLocal || (backendPref && backendPref !== "balanced" ? backendPref : detectRecommendedQuality());
+  applyQualityProfile(initialQ, false);
+
+  $$(".mode-chip").forEach((c) => c.classList.toggle("active", c.dataset.mode === (pers.mode || "companion")));
+}
+
+async function saveAllConfig() {
+  const sPatch = {
+    base_url: $("#setBaseUrl").value.trim(),
+    model: $("#setModel").value.trim(),
+    workspace: $("#setWorkspace").value.trim(),
+    max_steps: Number($("#setMaxSteps").value || 0),
+    voice_output: $("#chkSpeakReplies").checked,
+    voice_rate: Number($("#voiceRateRange").value),
+  };
+  if ($("#setApiKey").value.trim()) sPatch.api_key = $("#setApiKey").value.trim();
+
+  const vPatch = {
+    elevenlabs_voice_id: $("#setElVoiceId").value,
+    elevenlabs_model_id: $("#setElModelId").value,
+  };
+  if ($("#setElApiKey").value.trim()) vPatch.elevenlabs_api_key = $("#setElApiKey").value.trim();
+
+  const qVal = $("#setQualityProfile").value;
+  localStorage.setItem("lyra_quality_chosen", qVal);
+
+  await Promise.all([
+    apiJson("/api/settings", { method: "POST", body: JSON.stringify(sPatch) }),
+    apiJson("/api/voice/config", { method: "POST", body: JSON.stringify(vPatch) }),
+    apiJson("/api/ui-prefs", { method: "POST", body: JSON.stringify({ graphics_profile: qVal, reduced_motion: qVal === "eco" }) }),
+  ]);
+
+  $("#setApiKey").value = "";
+  $("#setElApiKey").value = "";
+  await loadAllConfig();
+  toast("Configuration saved.");
+}
+
+/* ---------- EVENTS & INIT ---------- */
+
+function bindEvents() {
+  $$(".nav-item").forEach((b) => (b.onclick = () => switchView(b.dataset.view)));
+  $$("[data-q-btn]").forEach((b) => (b.onclick = () => applyQualityProfile(b.dataset.qBtn, true)));
+  document.addEventListener("visibilitychange", syncCoreVisibilityPause);
+
+  $("#homeCommandForm").onsubmit = (e) => { e.preventDefault(); sendChat($("#homeInput").value); };
+  $("#chatForm").onsubmit = (e) => { e.preventDefault(); sendChat($("#chatInput").value); };
+
+  $$(".mode-chip").forEach((chip) => {
+    chip.onclick = async () => {
+      $$(".mode-chip").forEach((c) => c.classList.toggle("active", c === chip));
+      const mode = chip.dataset.mode === "custom" ? "companion" : chip.dataset.mode;
+      await apiJson("/api/personality", { method: "POST", body: JSON.stringify({ mode }) });
+      toast(`Mode: ${chip.textContent}`);
+    };
+  });
+
+  $("#btnNewSession").onclick = async () => {
+    const r = await apiJson("/api/sessions", { method: "POST", body: JSON.stringify({ title: "New Chat" }) });
+    state.activeSessionId = r.session.id;
+    await loadSessions();
+  };
+  $("#chatSessionSelect").onchange = (e) => { state.activeSessionId = e.target.value; loadActiveSession(); };
+
+  const toggleHandsFree = async () => {
+    if (voice.alwaysListen) voice.stopAlwaysListening();
+    else await voice.startAlwaysListening();
+  };
+  $("#btnVoiceModeTop").onclick = toggleHandsFree;
+  $("#btnContinuousMic").onclick = toggleHandsFree;
+  $("#btnHomeMic").onclick = () => voice.startSingleListening();
+  $("#btnChatMic").onclick = () => voice.startSingleListening();
+  $("#btnVoiceStartOnce").onclick = () => voice.startSingleListening();
+  $("#btnVoiceStopNow").onclick = () => voice.interruptNow("manual");
+  $("#btnEmergencyStop").onclick = () => { stopActiveRun(true); toast("Stopped."); };
+
+  $("#btnMuteToggle").onclick = () => {
+    voice.setMute(!voice.muted);
+    $("#btnMuteToggle").textContent = voice.muted ? "Muted" : "Audio On";
+  };
+  $("#chkSpeakReplies").onchange = (e) => {
+    voice.enabled = e.target.checked;
+    apiJson("/api/settings", { method: "POST", body: JSON.stringify({ voice_output: voice.enabled }) });
+  };
+  $("#voiceRateRange").oninput = (e) => {
+    voice.voiceRate = Number(e.target.value);
+    $("#voiceRateVal").textContent = voice.voiceRate.toFixed(2);
+  };
+  $("#voiceChoiceSelect").onchange = async (e) => {
+    voice.voiceName = e.target.value;
+    $("#setElVoiceId").value = e.target.value;
+    await apiJson("/api/voice/config", { method: "POST", body: JSON.stringify({ elevenlabs_voice_id: e.target.value }) });
+  };
+  $("#btnTestVoice").onclick = () => voice.speak($("#voiceTestInput").value, { emotion: "happy" });
+
+  $("#btnLofiToggle").onclick = () => {
+    if (!window.LyraLofi) return;
+    const st = window.LyraLofi.toggle();
+    $("#btnLofiToggle").textContent = st.playing ? "⏸" : "▶";
+    $("#lofiTitle").textContent = st.title;
+    $("#lofiSub").textContent = st.sub;
+  };
+  $("#btnLofiNext").onclick = () => { const st = window.LyraLofi?.next(); if (st) { $("#lofiTitle").textContent = st.title; $("#lofiSub").textContent = st.sub; } };
+  $("#btnLofiPrev").onclick = () => { const st = window.LyraLofi?.prev(); if (st) { $("#lofiTitle").textContent = st.title; $("#lofiSub").textContent = st.sub; } };
+
+  $("#btnBrowserGo").onclick = () => browserNavigate($("#browserUrlInput").value);
+  $("#browserUrlInput").addEventListener("keydown", (e) => { if (e.key === "Enter") browserNavigate($("#browserUrlInput").value); });
+  $("#btnBrowserReload").onclick = () => browserNavigate($("#browserUrlInput").value);
+  $("#btnBrowserBack").onclick = async () => renderBrowserSnapshot(await apiJson("/api/browser/back", { method: "POST" }));
+  $("#btnBrowserInspect").onclick = () => browserInspect($("#browserUrlInput").value);
+  $("#btnBrowserScrollUp").onclick = async () => renderBrowserSnapshot(await apiJson("/api/browser/scroll", { method: "POST", body: JSON.stringify({ delta_y: -450 }) }));
+  $("#btnBrowserScrollDown").onclick = async () => renderBrowserSnapshot(await apiJson("/api/browser/scroll", { method: "POST", body: JSON.stringify({ delta_y: 450 }) }));
+  $("#btnBrowserType").onclick = async () => {
+    const t = $("#browserTypeInput").value;
+    if (t) renderBrowserSnapshot(await apiJson("/api/browser/type", { method: "POST", body: JSON.stringify({ text: t, selector: $("#browserSelectorInput").value, press_enter: true }) }));
+  };
+  $("#browserPreviewImg").onclick = async (e) => {
+    const r = e.target.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const x = Math.round(((e.clientX - r.left) / r.width) * (state.lastBrowserViewport?.width || 1440));
+    const y = Math.round(((e.clientY - r.top) / r.height) * (state.lastBrowserViewport?.height || 900));
+    renderBrowserSnapshot(await apiJson("/api/browser/click", { method: "POST", body: JSON.stringify({ x, y }) }));
+  };
+  $("#btnAskLyraFixBrowser").onclick = () => {
+    const rep = state.lastBrowserSnapshot || {};
+    const issues = (rep.issues || []).map((i) => `- [${i.severity}] ${i.kind}: ${i.detail}`).join("\n");
+    switchView("chat");
+    sendChat(`Inspect and fix issues on ${rep.url || $("#browserUrlInput").value}:\n${issues || "Run browser_inspect and check console & layout."}`);
+  };
+
+  $$("[data-app-tab]").forEach((b) => (b.onclick = () => {
+    const t = b.dataset.appTab;
+    $$("[data-app-tab]").forEach((x) => x.classList.toggle("active", x === b));
+    $$("#view-apps .subview").forEach((s) => s.classList.toggle("active", s.id === `app-${t}`));
+    if (t === "ide") loadWorkspaceTree();
+  }));
+  $("#btnLaunchApp").onclick = () => apiJson("/api/apps/open", { method: "POST", body: JSON.stringify({ target: $("#appLaunchInput").value }) });
+  $$("[data-quick-app]").forEach((b) => (b.onclick = () => apiJson("/api/apps/open", { method: "POST", body: JSON.stringify({ target: b.dataset.quickApp }) })));
+  $("#btnBuildWorkflow").onclick = async () => {
+    const inst = $("#wfNlInput").value.trim();
+    if (!inst) return;
+    await apiJson("/api/workflows/from-nl", { method: "POST", body: JSON.stringify({ instruction: inst }) });
+    $("#wfNlInput").value = "";
+    loadWorkflows();
+  };
+  $("#btnRefreshTree").onclick = loadWorkspaceTree;
+  $("#btnSaveFile").onclick = async () => {
+    if (state.activeFilePath) {
+      await apiJson("/api/workspace/file", { method: "POST", body: JSON.stringify({ path: state.activeFilePath, content: $("#codeEditor").value }) });
+      toast("File saved.");
+    }
+  };
+  $("#btnRunTerm").onclick = async () => {
+    const res = await apiJson("/api/terminal/run", { method: "POST", body: JSON.stringify({ command: $("#termCmdInput").value }) });
+    $("#termOut").textContent = res.stdout || res.stderr || JSON.stringify(res);
+  };
+  $("#btnAddTask").onclick = async () => {
+    const prompt = $("#taskPrompt").value.trim();
+    if (!prompt) return;
+    await apiJson("/api/tasks", { method: "POST", body: JSON.stringify({ title: $("#taskTitle").value, prompt }) });
+    $("#taskPrompt").value = "";
+    loadTasksAndAgents();
+  };
+
+  $$("[data-notes-tab]").forEach((b) => (b.onclick = () => {
+    const t = b.dataset.notesTab;
+    $$("[data-notes-tab]").forEach((x) => x.classList.toggle("active", x === b));
+    $$("#view-notes .subview").forEach((s) => s.classList.toggle("active", s.id === `notes-${t}`));
+  }));
+  $("#btnAddMemory").onclick = async () => {
+    await apiJson("/api/memory", { method: "POST", body: JSON.stringify({ scope: $("#memScope").value, title: $("#memTitle").value, content: $("#memContent").value }) });
+    $("#memTitle").value = ""; $("#memContent").value = "";
+    loadMemories();
+  };
+  $("#btnSearchMemory").onclick = () => loadMemories($("#memSearchInput").value);
+  $("#btnAddLead").onclick = async () => {
+    await apiJson("/api/crm/leads", { method: "POST", body: JSON.stringify({ company: $("#leadCompany").value, email: $("#leadEmail").value }) });
+    $("#leadCompany").value = ""; $("#leadEmail").value = "";
+    loadCrmAndGmail();
+  };
+  $("#btnConnectGmail").onclick = () => apiJson("/api/gmail/connect", { method: "POST" }).then(loadCrmAndGmail);
+  $("#btnSendGmail").onclick = async () => {
+    const to = $("#gmailTo").value.trim();
+    if (to && confirm(`Send email to ${to}?`)) {
+      await apiJson("/api/gmail/send", { method: "POST", body: JSON.stringify({ to_email: to, subject: $("#gmailSubject").value, body: $("#gmailBody").value }) });
+      toast("Sent.");
+    }
+  };
+
+  $("#btnSaveSettings").onclick = saveAllConfig;
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") stopActiveRun(true);
+    else if (e.altKey && e.code === "Space") { e.preventDefault(); voice.startSingleListening(); }
+  });
+}
+
+function startClock() {
+  const tick = () => {
+    const now = new Date();
+    const h = now.getHours();
+    $("#greetTitle").textContent = h < 12 ? "Good Morning" : h < 17 ? "Good Afternoon" : "Good Evening";
+    $("#topDate").textContent = now.toLocaleDateString("en-GB", { weekday: "short", day: "2-digit", month: "short", year: "numeric" }).toUpperCase();
+    $("#topClock").textContent = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  };
+  tick();
+  setInterval(tick, 15000);
+}
+
+async function init() {
+  buildWaveDots();
+  bindEvents();
+  startClock();
+  await Promise.all([loadAllConfig(), loadSessions(), checkHealth()]);
+  setInterval(checkHealth, 30000);
+}
+
+init().catch((e) => console.error(e));

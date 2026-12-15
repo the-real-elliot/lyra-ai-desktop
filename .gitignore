@@ -1,0 +1,29 @@
+# Python & Virtual Environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Packaging & Builds
+build/
+dist/
+freellmapi-desktop/
+*.exe
+*.spec
+*.msi
+
+# Runtime Data, Databases & Local Secrets (NEVER commit API keys or user DBs)
+data/*
+!data/*.example.json
+logs/
+*.db
+*.db-*
+*.log
+.env
+
+# Local Backups & Generated Test Artifacts
+backups/
+workspace/
+screenshots/
+*.tmp

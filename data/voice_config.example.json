@@ -1,0 +1,13 @@
+{
+  "provider": "auto",
+  "elevenlabs_api_key": "YOUR_ELEVENLABS_API_KEY_HERE",
+  "elevenlabs_base_url": "https://api.elevenlabs.io/v1",
+  "elevenlabs_voice_id": "FGY2WhTYpPnrIDTdsKH5",
+  "elevenlabs_voice_name": "Laura",
+  "elevenlabs_model_id": "eleven_flash_v2_5",
+  "stability": 0.5,
+  "similarity_boost": 0.8,
+  "style": 0.2,
+  "speed": 1.0,
+  "use_speaker_boost": true
+}

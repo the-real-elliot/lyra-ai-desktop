@@ -1,0 +1,486 @@
+"""Comprehensive integration & resilience tests for JARVIS Desktop AI Platform."""
+
+from __future__ import annotations
+
+import asyncio
+import http.server
+import json
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from app.agent import RunController, _extract_prompt_tool_calls, run_agent_turn
+from app.config import AgentSettings
+from app.crm import create_lead, delete_lead
+from app.memory import add_memory, delete_memory, list_memories
+from app.permissions import classify_action_policy
+from app.server import app
+from app.sessions import create_session, delete_session
+from app.tasks import delete_task, enqueue_task, get_task, recover_interrupted_tasks, update_task_fields
+from app.tools import (
+    tool_edit_file,
+    tool_list_dir,
+    tool_organize_folder,
+    tool_read_file,
+    tool_run_command,
+    tool_search_files,
+    tool_verify_code,
+    tool_write_file,
+)
+
+
+def test_http_endpoints_and_key_masking() -> None:
+    with TestClient(app) as client:
+        r_home = client.get("/")
+        assert r_home.status_code == 200
+        assert "LYRA" in r_home.text
+
+        assert client.get("/static/vendor/three.min.js").status_code == 200
+        assert client.get("/static/lyra_scene.js").status_code == 200
+        assert client.get("/static/voice_engine.js").status_code == 200
+        assert client.get("/static/lofi_player.js").status_code == 200
+        r_voices = client.get("/api/voice/voices")
+        assert r_voices.status_code == 200
+        assert any(v.get("gender", "").lower() == "female" for v in r_voices.json()["voices"])
+        assert client.post("/api/voice/stop").status_code == 200
+
+        # Personality & Mode API
+        r_pers = client.get("/api/personality")
+        assert r_pers.status_code == 200 and r_pers.json()["name"] == "LYRA"
+
+        # NL Automation Workflow Builder (Test 5)
+        r_wf = client.post(
+            "/api/workflows/from-nl",
+            json={"instruction": "Every morning, check important client emails, summarize them, and prepare replies"},
+        )
+        assert r_wf.status_code == 200
+        wf = r_wf.json()["workflow"]
+        assert wf["trigger_type"] == "schedule"
+        assert wf["requires_approval"] == 1 and wf["enabled"] == 0
+        assert client.delete(f"/api/workflows/{wf['id']}").json()["ok"] is True
+
+        r_settings = client.get("/api/settings")
+        assert r_settings.status_code == 200
+        s = r_settings.json()
+        # Raw API key must NEVER be exposed to frontend
+        assert "api_key" not in s
+        assert s.get("has_api_key") is True
+        assert "..." in s.get("api_key_masked", "")
+
+        assert client.get("/api/agents").status_code == 200
+        assert len(client.get("/api/agents").json()["agents"]) >= 10
+        r_tel = client.get("/api/telemetry")
+        assert r_tel.status_code == 200
+        tel = r_tel.json()
+        assert "gpu_pct" in tel and "storage_pct" in tel
+        assert client.get("/api/gmail/status").status_code == 200
+        assert client.get("/api/audit").status_code == 200
+        assert client.get("/api/workspace/tree").status_code == 200
+        assert client.get("/api/crm/analytics").status_code == 200
+
+        # Memory CRUD via API
+        r_mem = client.post(
+            "/api/memory",
+            json={"scope": "coding_convention", "title": "TestMem", "content": "Prefer strict types"},
+        )
+        assert r_mem.status_code == 200
+        mid = r_mem.json()["memory"]["id"]
+        assert any(m["id"] == mid for m in client.get("/api/memory?query=TestMem").json()["memories"])
+        assert client.delete(f"/api/memory/{mid}").json()["ok"] is True
+
+        # CRM CRUD via API
+        r_lead = client.post("/api/crm/leads", json={"company": "Acme AI Test", "email": "hi@acme.test"})
+        assert r_lead.status_code == 200
+        lid = r_lead.json()["lead"]["id"]
+        assert client.delete(f"/api/crm/leads/{lid}").json()["ok"] is True
+
+
+def test_memory_secret_redaction_and_permissions() -> None:
+    m = add_memory("user_preference", "KeyTest", "My key is freellmapi-1234567890abcdef1234567890")
+    try:
+        assert "freellmapi-1234567890" not in m["content"]
+        assert "[REDACTED_SECRET]" in m["content"]
+        assert any(x["id"] == m["id"] for x in list_memories(query="KeyTest"))
+    finally:
+        delete_memory(m["id"])
+
+    # Destructive commands & email sending ALWAYS require approval even in auto_approve=True
+    req_rm, _ = classify_action_policy("run_command", {"command": "rm -rf C:\\temp"}, str(ROOT), [], True)
+    req_mail, _ = classify_action_policy("gmail_send_email", {"to_email": "x@y.com"}, str(ROOT), [], True)
+    req_org, _ = classify_action_policy("organize_folder", {"path": "C:\\temp", "dry_run": False}, str(ROOT), [], True)
+    req_safe, _ = classify_action_policy("write_file", {"path": "demo.txt"}, str(ROOT), [], True)
+    assert req_rm is True
+    assert req_mail is True
+    assert req_org is True
+    assert req_safe is False
+
+
+def test_file_verify_and_shell_tools() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        assert tool_write_file({"path": "demo/ok.py", "content": "x = 1\nprint(x)\n"}, tmp)["ok"] is True
+        assert tool_edit_file({"path": "demo/ok.py", "target": "x = 1", "replacement": "x = 42"}, tmp)["ok"] is True
+        r_read = tool_read_file({"path": "demo/ok.py"}, tmp)
+        assert r_read["ok"] is True and "x = 42" in r_read["content"]
+        assert tool_verify_code({"path": "demo"}, tmp)["ok"] is True
+        names = [e["name"] for e in tool_list_dir({"path": "demo"}, tmp)["entries"]]
+        assert "ok.py" in names
+        assert len(tool_search_files({"query": "42", "path": "."}, tmp)["matches"]) == 1
+        assert "jarvis-ok" in tool_run_command({"command": "Write-Output 'jarvis-ok'"}, tmp)["stdout"]
+        r_org = tool_organize_folder({"path": "demo", "dry_run": True}, tmp)
+        assert r_org["ok"] is True and r_org["planned_moves"] >= 1
+
+
+def test_502_failover_length_continuation_and_unlimited_steps() -> None:
+    state = {"req": 0, "cont_calls": 0}
+
+    class MockGateway(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8", errors="ignore")
+            req_json = json.loads(raw)
+            state["req"] += 1
+
+            # Request 1 simulates upstream 502; retry should succeed seamlessly!
+            if state["req"] == 1:
+                self.send_response(502)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": {"message": "upstream_failed"}}).encode("utf-8"))
+                return
+
+            # Requests 2..29 simulate 28 consecutive tool turns (> legacy 25-step limit!)
+            if state["req"] <= 29:
+                turn_num = state["req"] - 1
+                body = {
+                    "choices": [
+                        {
+                            "finish_reason": "tool_calls",
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [
+                                    {
+                                        "id": f"call_{turn_num}",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "write_file",
+                                            "arguments": json.dumps(
+                                                {"path": "multi.txt", "content": f"line-{turn_num}\n", "append": True}
+                                            ),
+                                        },
+                                    }
+                                ],
+                            },
+                        }
+                    ]
+                }
+            elif "Continue seamlessly" not in raw:
+                # Truncated output triggers automatic continuation!
+                body = {
+                    "choices": [
+                        {
+                            "finish_reason": "length",
+                            "message": {"role": "assistant", "content": "PART_ONE_"},
+                        }
+                    ]
+                }
+            else:
+                state["cont_calls"] += 1
+                body = {
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {"role": "assistant", "content": "PART_TWO_COMPLETE"},
+                        }
+                    ]
+                }
+
+            payload = json.dumps(body).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("x-routed-via", "mock/auto:fast")
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockGateway)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            sess = create_session("Unlimited & Continuation Test")
+            settings = AgentSettings(
+                base_url=f"http://127.0.0.1:{port}/v1",
+                api_key="freellmapi-test",
+                model="auto:reliable",
+                workspace=tmp,
+                auto_approve=True,
+                max_steps=0,  # Unlimited!
+            )
+            ctrl = RunController()
+
+            async def _collect():
+                evs = []
+                async for ev in run_agent_turn(sess["id"], "Write 28 lines and finish", settings, ctrl):
+                    evs.append(ev)
+                return evs
+
+            events = asyncio.run(_collect())
+            delete_session(sess["id"])
+
+            final_msgs = [e["content"] for e in events if e["type"] == "assistant_message"]
+            assert any("PART_ONE_PART_TWO_COMPLETE" in m for m in final_msgs), final_msgs
+            assert state["cont_calls"] == 1
+            lines = (Path(tmp) / "multi.txt").read_text(encoding="utf-8").splitlines()
+            assert len(lines) == 28
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_task_crash_recovery() -> None:
+    t = enqueue_task("CrashTest", "noop prompt")
+    try:
+        update_task_fields(t["id"], status="running")
+        recovered = recover_interrupted_tasks()
+        assert recovered >= 1
+        after = get_task(t["id"])
+        assert after is not None and after["status"] == "interrupted"
+    finally:
+        delete_session(t["session_id"])
+        delete_task(t["id"])
+
+
+def test_lyra2_personality_voice_assets_and_evals() -> None:
+    from app.emotion import EXPRESSION_ASSETS, SUPPORTED_EMOTIONS, VOICE_PROFILES
+    from app.evals import run_offline_eval_suite
+    from app.personality import load_personality, save_personality
+
+    # Test A: Short-default personality & eval benchmarks
+    orig_pers = load_personality()
+    try:
+        assert orig_pers.get("version") == "2.0"
+        assert orig_pers.get("response_length") in {"short", "balanced", "detailed", "technical"}
+        eval_res = run_offline_eval_suite(include_tts_network=False)
+        assert eval_res["all_offline_checks_passed"] is True, eval_res
+        assert eval_res["backend_stop_latency_ms"] < 50.0
+
+        with TestClient(app) as client:
+            # Test E & F: Pre-rendered layered WebP 3D Core (hi-res & eco) + adaptive UI quality API
+            for asset in ("core_outer", "core_mid", "core_inner", "core_studio_light"):
+                assert client.get(f"/static/assets/core/{asset}.webp").status_code == 200
+                assert client.get(f"/static/assets/core/eco/{asset}.webp").status_code == 200
+
+            r_home = client.get("/")
+            assert r_home.status_code == 200
+            assert "lyraCore" in r_home.text and "coreLayerOuter" in r_home.text
+            assert "three.min.js" not in r_home.text
+            assert "lyraPortraitA" not in r_home.text
+
+            r_prefs = client.post("/api/ui-prefs", json={"graphics_profile": "eco"})
+            assert r_prefs.status_code == 200 and r_prefs.json()["graphics_profile"] == "eco"
+            assert r_prefs.json()["reduced_motion"] is True
+            assert client.post("/api/ui-prefs", json={"graphics_profile": "balanced"}).status_code == 200
+
+            # Test C: Voice catalog, profiles, and emotional prosody distinctness
+            cat = client.get("/api/voice/catalog")
+            assert cat.status_code == 200
+            assert len(cat.json()["profiles"]) == len(VOICE_PROFILES) == 6
+            assert set(cat.json()["emotions"]) == set(SUPPORTED_EMOTIONS)
+
+            r_sad = client.post("/api/voice/prosody", json={"text": "Take it easy.", "emotion": "sad", "profile": "cute"})
+            r_happy = client.post("/api/voice/prosody", json={"text": "Hiii!", "emotion": "happy", "profile": "cute"})
+            assert r_sad.status_code == 200 and r_happy.status_code == 200
+            assert r_sad.json()["edge_rate"] != r_happy.json()["edge_rate"]
+            assert r_sad.json()["expression"] == "sad"
+            assert r_happy.json()["expression"] == "happy"
+
+            # Test B: Clean voice engine stop & fallback markers + eval endpoint
+            r_ve = client.get("/static/voice_engine.js")
+            assert r_ve.status_code == 200
+            assert "interruptNow" in r_ve.text and "stopListening()" in r_ve.text
+
+            r_eval = client.get("/api/evals/run")
+            assert r_eval.status_code == 200 and r_eval.json()["all_offline_checks_passed"] is True
+
+            # Test D: Modular skills API
+            r_skills = client.get("/api/skills")
+            assert r_skills.status_code == 200
+            ids = {s["id"] for s in r_skills.json()["skills"]}
+            assert {"conversation", "software_engineering", "website_development", "business_development"}.issubset(ids)
+    finally:
+        save_personality(orig_pers)
+
+
+def test_elevenlabs_hizume_voice_refinement() -> None:
+    from app.emotion import ELEVENLABS_VOICE_ID, resolve_voice_prosody
+    from app.personality import DEFAULT_PERSONALITY, load_personality
+    from app.voice_service import VOICE_CONFIG_PATH, build_elevenlabs_payload, load_voice_config, save_voice_config
+
+    assert ELEVENLABS_VOICE_ID == "FGY2WhTYpPnrIDTdsKH5"
+    pers = load_personality()
+    assert pers["voice"]["voice_id"] == "FGY2WhTYpPnrIDTdsKH5"
+    assert any("baby talk" in b.lower() for b in DEFAULT_PERSONALITY["forbidden_behaviors"])
+
+    # Verify all 10 refined adult emotional states produce valid, strictly documented parameters
+    req_emotions = ("happy", "cute", "shy", "flirty", "romantic", "sad", "angry", "sleepy", "excited", "comforting")
+    seen_settings = set()
+    for emo in req_emotions:
+        pr = resolve_voice_prosody("cute", emo)
+        payload = build_elevenlabs_payload("Okaeri... everything is clean.", pr)
+        assert set(payload.keys()) == {"text", "model_id", "voice_settings"}
+        vs = payload["voice_settings"]
+        assert set(vs.keys()) == {"stability", "similarity_boost", "style", "use_speaker_boost", "speed"}
+        assert 0.15 <= vs["stability"] <= 0.95
+        assert 0.75 <= vs["speed"] <= 1.16
+        assert "AnaNeural" not in pr["edge_voice"]
+        seen_settings.add((vs["stability"], vs["style"], vs["speed"]))
+    assert len(seen_settings) >= 9
+
+    # Mock ElevenLabs streaming REST API endpoint end-to-end
+    captured: dict[str, object] = {}
+
+    class MockElevenLabsHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8")
+            captured["path"] = self.path
+            captured["api_key"] = self.headers.get("xi-api-key")
+            captured["body"] = json.loads(raw)
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.end_headers()
+            self.wfile.write(b"ID3MOCK_HIZUME_MP3_STREAM")
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockElevenLabsHandler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    orig_raw = VOICE_CONFIG_PATH.read_text(encoding="utf-8") if VOICE_CONFIG_PATH.exists() else None
+    try:
+        saved_pub = save_voice_config({
+            "provider": "elevenlabs",
+            "elevenlabs_api_key": "sk_test_hizume_secret_1234",
+            "elevenlabs_base_url": f"http://127.0.0.1:{port}/v1",
+            "elevenlabs_voice_id": ELEVENLABS_VOICE_ID,
+            "elevenlabs_model_id": "eleven_multilingual_v2",
+        })
+        assert saved_pub["has_elevenlabs_key"] is True
+        assert "sk_test_hizume_secret_1234" not in json.dumps(saved_pub)
+        assert "..." in saved_pub["elevenlabs_key_masked"]
+
+        with TestClient(app) as client:
+            r_cfg = client.get("/api/voice/config")
+            assert r_cfg.status_code == 200
+            assert "elevenlabs_api_key" not in r_cfg.json()
+            assert r_cfg.json()["elevenlabs_voice_id"] == ELEVENLABS_VOICE_ID
+
+            r_tts = client.post(
+                "/api/voice/tts",
+                json={"text": "Okaeri... rough day?", "emotion": "flirty", "profile": "cute"},
+            )
+            assert r_tts.status_code == 200
+            assert r_tts.content == b"ID3MOCK_HIZUME_MP3_STREAM"
+            assert r_tts.headers.get("x-lyra-provider") == f"elevenlabs:{ELEVENLABS_VOICE_ID}"
+            assert captured["api_key"] == "sk_test_hizume_secret_1234"
+            assert f"/text-to-speech/{ELEVENLABS_VOICE_ID}/stream" in str(captured["path"])
+            assert captured["body"]["model_id"] == "eleven_multilingual_v2"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        if orig_raw is not None:
+            VOICE_CONFIG_PATH.write_text(orig_raw, encoding="utf-8")
+        else:
+            save_voice_config({"provider": "auto", "elevenlabs_api_key": "", "elevenlabs_base_url": "https://api.elevenlabs.io/v1"})
+            if VOICE_CONFIG_PATH.exists():
+                VOICE_CONFIG_PATH.write_text(
+                    json.dumps({**load_voice_config(), "elevenlabs_api_key": "", "elevenlabs_base_url": "https://api.elevenlabs.io/v1"}, indent=2),
+                    encoding="utf-8",
+                )
+
+
+def test_inbuilt_browser_and_inspector() -> None:
+    from app.tools import TOOL_HANDLERS
+
+    assert {"browser_navigate", "browser_inspect", "browser_click", "browser_type", "browser_scroll"}.issubset(TOOL_HANDLERS.keys())
+
+    class TestPageHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def do_GET(self) -> None:
+            if self.path == "/missing.png":
+                self.send_response(404)
+                self.end_headers()
+                return
+            html = (
+                "<!doctype html><html><head><title>LYRA Browser Audit Test</title></head><body>"
+                "<h1>Audit Page</h1>"
+                "<button id='btnTest' onclick=\"document.getElementById('out').innerText='CLICKED_OK'\">Click Me</button>"
+                "<div id='out'>READY</div>"
+                "<img src='/missing.png' alt='broken'>"
+                "<script>console.error('INTENTIONAL_TEST_CONSOLE_ERR');</script>"
+                "</body></html>"
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(html)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), TestPageHandler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    try:
+        with TestClient(app) as client:
+            r_inspect = client.post("/api/browser/inspect", json={"url": f"http://127.0.0.1:{port}/", "check_mobile": True})
+            assert r_inspect.status_code == 200
+            rep = r_inspect.json()
+            assert rep.get("ok") is True, rep
+            assert rep["title"] == "LYRA Browser Audit Test"
+            assert any("INTENTIONAL_TEST_CONSOLE_ERR" in e for e in rep.get("console_errors", []))
+            assert len(rep.get("broken_images", [])) >= 1
+            assert rep.get("audit_passed") is False
+            assert rep.get("screenshot_url") and rep.get("mobile") is not None
+
+            r_click = client.post("/api/browser/click", json={"selector": "#btnTest"})
+            assert r_click.status_code == 200 and "CLICKED_OK" in r_click.json().get("visible_text_preview", "")
+
+            r_shot = client.get(rep["screenshot_url"].split("?")[0])
+            assert r_shot.status_code == 200 and len(r_shot.content) > 1000
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+if __name__ == "__main__":
+    print("1/8 Testing HTTP endpoints & API key masking...", flush=True)
+    test_http_endpoints_and_key_masking()
+    print("2/8 Testing memory secret redaction & security policies...", flush=True)
+    test_memory_secret_redaction_and_permissions()
+    print("3/8 Testing file, verification, & shell tools...", flush=True)
+    test_file_verify_and_shell_tools()
+    print("4/8 Testing 502 failover, >25 unlimited steps, & length continuation...", flush=True)
+    test_502_failover_length_continuation_and_unlimited_steps()
+    print("5/8 Testing 24/7 task crash recovery...", flush=True)
+    test_task_crash_recovery()
+    print("6/8 Testing LYRA 2.0 personality, emotion voice, WebP assets, LOW mode & evals...", flush=True)
+    test_lyra2_personality_voice_assets_and_evals()
+    print("7/8 Testing ElevenLabs Hizume (PJVnSwEv2rcQhD2Eh8hi) refinement & streaming...", flush=True)
+    test_elevenlabs_hizume_voice_refinement()
+    print("8/8 Testing In-Built Chromium Browser & AI Visual Inspection...", flush=True)
+    test_inbuilt_browser_and_inspector()
+    print("ALL TESTS PASSED", flush=True)
