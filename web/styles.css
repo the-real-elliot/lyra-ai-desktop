@@ -698,6 +698,18 @@ kbd {
 .skill-pill.active {
   border-color: var(--border-champagne); background: var(--bar-active); color: var(--pearl);
 }
+.mic-meter-track {
+  flex: 1; height: 8px; border-radius: 999px;
+  background: var(--graphite); border: 1px solid var(--border); overflow: hidden;
+}
+.mic-meter-fill {
+  height: 100%; width: 0%;
+  background: var(--champagne);
+  transition: width 70ms linear;
+}
+.pill-mic-btn.disabled {
+  opacity: 0.45; border-color: rgba(209, 122, 122, 0.4); color: var(--err);
+}
 
 /* ADAPTIVE MULTI-DEVICE RESPONSIVENESS (Laptop, Tablet, Mobile) */
 @media (max-width: 1180px) {

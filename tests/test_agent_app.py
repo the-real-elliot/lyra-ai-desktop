@@ -706,6 +706,34 @@ def test_portable_user_paths_connections_and_window_controls() -> None:
         setup_ps_txt = (ROOT / "build_setup_exe.ps1").read_text(encoding="utf-8")
         assert "taskkill /f /im Lyra.exe" in setup_ps_txt and "Migrate older installed settings" in setup_ps_txt
 
+        # Microphone controls, permissions, & Windows fallback verification
+        assert all(eid in html for eid in ("chkUseMic", "btnToggleMicQuick", "btnCheckMic", "micDeviceSelect", "sttModeSelect"))
+        assert all(fn in vjs for fn in ("checkMicrophone", "setMicEnabled", "_listenViaWindowsBackend"))
+        ajs = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        assert all(tok in ajs for tok in ("btnToggleMicQuick", "refreshMicDevicesList", "saveMicPrefs"))
+
+        r_mic = client.get("/api/voice/mic-status")
+        assert r_mic.status_code == 200
+        mic_data = r_mic.json()
+        assert mic_data.get("ok") is True and "os_mic_allowed" in mic_data and not mic_data.get("error")
+
+        r_old_prefs = client.get("/api/ui-prefs").json()
+        r_save = client.post(
+            "/api/ui-prefs",
+            json={"mic_enabled": False, "mic_device_id": "test-mic-1", "stt_mode": "windows"},
+        )
+        assert r_save.status_code == 200 and r_save.json()["mic_enabled"] is False
+        r_get = client.get("/api/ui-prefs").json()
+        assert r_get["mic_enabled"] is False and r_get["mic_device_id"] == "test-mic-1" and r_get["stt_mode"] == "windows"
+        client.post(
+            "/api/ui-prefs",
+            json={
+                "mic_enabled": r_old_prefs.get("mic_enabled", True),
+                "mic_device_id": r_old_prefs.get("mic_device_id", ""),
+                "stt_mode": r_old_prefs.get("stt_mode", "auto"),
+            },
+        )
+
 
 if __name__ == "__main__":
     print("1/11 Testing HTTP endpoints & API key masking...", flush=True)

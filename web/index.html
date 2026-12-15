@@ -264,7 +264,7 @@
                 <label>Voice Engine Choice
                   <select id="voiceChoiceSelect"></select>
                 </label>
-                <label>Speaking Speed (<span id="voiceRateVal">1.00</span>x)
+                <label><span>Speaking Speed (<span id="voiceRateVal">1.00</span>x)</span>
                   <input id="voiceRateRange" type="range" min="0.80" max="1.20" step="0.05" value="1.00" />
                 </label>
                 <div class="row-gap">
@@ -280,11 +280,41 @@
             </div>
 
             <div class="inner-card">
-              <h3>Live Voice Transcript</h3>
-              <p class="sub" id="liveTranscriptText">Press Alt + Space or toggle Hands-Free Voice anytime.</p>
-              <div class="row-gap mt-8">
-                <button class="mini-btn" id="btnVoiceStartOnce">Listen Once</button>
-                <button class="stop-mini-btn" id="btnVoiceStopNow">Stop Speaking</button>
+              <div class="panel-head" style="margin-bottom:8px;padding-bottom:8px">
+                <h3 style="margin:0">Microphone Permissions, Device &amp; Check</h3>
+                <span class="tag-pill" id="micAccessBadge">Ready</span>
+              </div>
+              <div class="form-col">
+                <div class="row-gap wrap">
+                  <label class="chk-pill"><input type="checkbox" id="chkUseMic" checked /> Use Microphone (Allow)</label>
+                  <button class="mini-btn" id="btnToggleMicQuick">Mic On</button>
+                  <button class="pill-send-btn" id="btnCheckMic">Check Microphone</button>
+                  <button class="mini-btn" id="btnOpenWinMic">Windows Privacy</button>
+                </div>
+                <div class="row-gap">
+                  <label style="flex:1">Microphone Input Device
+                    <select id="micDeviceSelect"><option value="">System Default Microphone</option></select>
+                  </label>
+                  <button class="mini-btn" id="btnRefreshMics" style="align-self:flex-end">Refresh</button>
+                </div>
+                <label>Speech Input Mode
+                  <select id="sttModeSelect">
+                    <option value="auto">Auto (Browser WebSpeech + Windows Mic Fallback)</option>
+                    <option value="browser">Browser WebSpeech Only</option>
+                    <option value="windows">Windows Native Speech Only (Best for Desktop App)</option>
+                  </select>
+                </label>
+                <div class="row-gap">
+                  <span class="sub" style="min-width:74px">Input Level</span>
+                  <div class="mic-meter-track"><div class="mic-meter-fill" id="micMeterFill"></div></div>
+                  <span class="tag-pill" id="micLevelVal">0%</span>
+                </div>
+                <p class="sub" id="micDiagText">Click "Check Microphone" to test audio level, OS permission, and speech capture.</p>
+                <p class="sub" id="liveTranscriptText">Press Alt + Space or toggle Hands-Free Voice anytime.</p>
+                <div class="row-gap mt-8">
+                  <button class="mini-btn" id="btnVoiceStartOnce">Listen Once</button>
+                  <button class="stop-mini-btn" id="btnVoiceStopNow">Stop Speaking</button>
+                </div>
               </div>
             </div>
           </div>

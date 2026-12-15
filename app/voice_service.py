@@ -518,3 +518,107 @@ async def stream_neural_tts(
                 break
         if chunk.get("type") == "audio" and chunk.get("data"):
             yield bytes(chunk["data"])
+
+
+def _win_no_window() -> int:
+    """Return CREATE_NO_WINDOW on Windows so subprocesses stay hidden."""
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+
+def check_windows_mic_status() -> dict[str, Any]:
+    """Inspect Windows microphone privacy consent, sound devices, and native recognizer readiness."""
+    if os.name != "nt":
+        return {"ok": True, "os_mic_allowed": True, "native_stt_ready": False, "devices": []}
+
+    ps = (
+        "$out = @{ os_mic_allowed = $true; privacy_value = 'Allow'; native_stt_ready = $false; "
+        "recognizer = ''; devices = @(); error = '' }; "
+        "try { "
+        "  $hkcu = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone'; "
+        "  if (Test-Path $hkcu) { "
+        "    $v = (Get-ItemProperty -Path $hkcu -Name Value -ErrorAction SilentlyContinue).Value; "
+        "    if ($v) { $out.privacy_value = $v; if ($v -ne 'Allow') { $out.os_mic_allowed = $false } } "
+        "  } "
+        "} catch {} "
+        "try { "
+        "  $devs = Get-CimInstance Win32_SoundDevice -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'OK' } | Select-Object -ExpandProperty Name; "
+        "  if ($devs) { $out.devices = @($devs) } "
+        "} catch {} "
+        "try { "
+        "  Add-Type -AssemblyName System.Speech; "
+        "  $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine; "
+        "  $out.recognizer = $rec.RecognizerInfo.Name; "
+        "  $rec.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); "
+        "  $rec.SetInputToDefaultAudioDevice(); "
+        "  $out.native_stt_ready = $true; "
+        "  $rec.Dispose(); "
+        "} catch { $out.error = $_.Exception.Message } "
+        "$out | ConvertTo-Json -Compress -Depth 3"
+    )
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            creationflags=_win_no_window(),
+        )
+        raw = (res.stdout or "").strip()
+        if raw:
+            parsed = json.loads(raw)
+            parsed["ok"] = True
+            return parsed
+    except Exception as exc:
+        return {"ok": False, "os_mic_allowed": True, "native_stt_ready": False, "error": str(exc)}
+    return {"ok": True, "os_mic_allowed": True, "native_stt_ready": False}
+
+
+def listen_windows_once(timeout_sec: int = 8) -> dict[str, Any]:
+    """Recognize one spoken utterance using Windows native System.Speech.Recognition."""
+    if os.name != "nt":
+        return {"ok": False, "error": "Windows native speech recognition is only available on Windows."}
+    sec = max(3, min(20, int(timeout_sec or 8)))
+    ps = (
+        "Add-Type -AssemblyName System.Speech; "
+        "$out = @{ ok = $false; text = ''; confidence = 0; provider = 'windows-speech'; error = '' }; "
+        "try { "
+        "  $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine; "
+        "  $rec.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); "
+        "  $rec.SetInputToDefaultAudioDevice(); "
+        f"  $rec.InitialSilenceTimeout = [TimeSpan]::FromSeconds({sec}); "
+        "  $rec.EndSilenceTimeout = [TimeSpan]::FromSeconds(1.1); "
+        f"  $res = $rec.Recognize([TimeSpan]::FromSeconds({sec + 2})); "
+        "  $rec.Dispose(); "
+        "  if ($res -and $res.Text) { "
+        "    $out.ok = $true; $out.text = $res.Text; $out.confidence = [math]::Round($res.Confidence, 3); "
+        "  } else { "
+        "    $out.error = 'No speech heard from default Windows microphone.'; "
+        "  } "
+        "} catch { $out.error = $_.Exception.Message } "
+        "$out | ConvertTo-Json -Compress"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            capture_output=True,
+            text=True,
+            timeout=sec + 8,
+            creationflags=_win_no_window(),
+        )
+        raw = (proc.stdout or "").strip()
+        if raw:
+            return json.loads(raw)
+        return {"ok": False, "error": (proc.stderr or "Speech recognition returned no output.").strip()[:220]}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def open_windows_mic_privacy() -> dict[str, Any]:
+    """Open Windows Microphone privacy settings cleanly."""
+    if os.name != "nt":
+        return {"ok": False, "error": "Windows only"}
+    try:
+        os.startfile("ms-settings:privacy-microphone")  # type: ignore[attr-defined]
+        return {"ok": True}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}

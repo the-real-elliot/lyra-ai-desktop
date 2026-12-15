@@ -115,6 +115,12 @@ const voice = new LyraVoiceEngine({
   },
   onAudioLevel(micRms, ttsLvl) {
     const lvl = Math.min(1, Math.max(micRms * 3.5, ttsLvl));
+    const micPct = Math.min(100, Math.round(micRms * 320));
+    const fillEl = $("#micMeterFill");
+    if (fillEl) fillEl.style.width = `${micPct}%`;
+    const lvlEl = $("#micLevelVal");
+    if (lvlEl) lvlEl.textContent = `${micPct}%`;
+
     if (voice.state === "speaking") {
       setCoreVisualState("speaking", lvl);
     }
@@ -126,10 +132,100 @@ const voice = new LyraVoiceEngine({
       });
     }
   },
+  onMicStatus(info) {
+    syncMicUi(info);
+  },
   onError(msg) {
     toast(msg);
   },
 });
+
+function syncMicUi(info = null) {
+  const on = Boolean(voice.micEnabled);
+  const chk = $("#chkUseMic");
+  if (chk) chk.checked = on;
+  const quick = $("#btnToggleMicQuick");
+  if (quick) {
+    quick.textContent = on ? "Mic On" : "Mic Off";
+    quick.classList.toggle("active", on);
+  }
+  $("#btnHomeMic")?.classList.toggle("disabled", !on);
+  $("#btnChatMic")?.classList.toggle("disabled", !on);
+
+  const badge = $("#micAccessBadge");
+  if (badge) {
+    if (!on) {
+      badge.textContent = "Mic Off";
+      badge.classList.remove("live");
+    } else if (info?.state === "blocked" || info?.state === "error" || info?.state === "unavailable") {
+      badge.textContent = "Blocked / Fallback";
+      badge.classList.remove("live");
+    } else if (info?.state === "allowed") {
+      badge.textContent = "Allowed";
+      badge.classList.add("live");
+    } else {
+      badge.textContent = "Ready";
+      badge.classList.add("live");
+    }
+  }
+  if (info?.label && (info.state === "blocked" || info.state === "error") && $("#micDiagText")) {
+    $("#micDiagText").textContent = info.label;
+  }
+}
+
+async function refreshMicDevicesList(selectedId = "") {
+  const sel = $("#micDeviceSelect");
+  if (!sel) return 0;
+  const devs = await voice.listMicDevices();
+  const targetId = selectedId || voice.micDeviceId || "";
+  sel.innerHTML = "";
+  const defOpt = document.createElement("option");
+  defOpt.value = "";
+  defOpt.textContent = "System Default Microphone";
+  sel.appendChild(defOpt);
+  for (const d of devs) {
+    const opt = document.createElement("option");
+    opt.value = d.deviceId;
+    opt.textContent = d.label || "Microphone";
+    sel.appendChild(opt);
+  }
+  if (targetId && Array.from(sel.options).some((o) => o.value === targetId)) {
+    sel.value = targetId;
+  } else {
+    sel.value = "";
+  }
+  return devs.length;
+}
+
+async function refreshBackendMicHint() {
+  try {
+    const st = await apiJson("/api/voice/mic-status");
+    const diagEl = $("#micDiagText");
+    if (!diagEl) return;
+    if (!voice.micEnabled) {
+      diagEl.textContent = "Microphone toggle is OFF. Turn ON 'Use Microphone (Allow)' to listen.";
+    } else if (st.os_mic_allowed === false) {
+      diagEl.textContent = "Windows Microphone Privacy is set to Deny. Click 'Windows Privacy' to allow access.";
+      syncMicUi({ state: "blocked" });
+    } else if (st.native_stt_ready) {
+      const cnt = Array.isArray(st.devices) ? st.devices.length : 0;
+      diagEl.textContent = `Windows Speech ready (${st.recognizer || "en-US"}) · ${cnt} audio device(s) detected. Click 'Check Microphone' to test level.`;
+    }
+  } catch {}
+}
+
+async function saveMicPrefs() {
+  try {
+    await apiJson("/api/ui-prefs", {
+      method: "POST",
+      body: JSON.stringify({
+        mic_enabled: voice.micEnabled,
+        mic_device_id: voice.micDeviceId,
+        stt_mode: voice.sttMode,
+      }),
+    });
+  } catch {}
+}
 
 async function apiJson(url, opts = {}) {
   const res = await fetch(url, {
@@ -173,6 +269,10 @@ function switchView(view) {
   $$(".view-section").forEach((v) => v.classList.toggle("active", v.id === `view-${view}`));
   syncCoreVisibilityPause();
   if (view === "browser") loadBrowserState();
+  if (view === "voice") {
+    refreshMicDevicesList(voice.micDeviceId).catch(() => {});
+    refreshBackendMicHint().catch(() => {});
+  }
   if (view === "apps") {
     loadWorkflows();
     loadTasksAndAgents();
@@ -688,6 +788,14 @@ async function loadAllConfig() {
   const initialQ = chosenLocal || (backendPref && backendPref !== "balanced" ? backendPref : detectRecommendedQuality());
   applyQualityProfile(initialQ, false);
 
+  voice.micEnabled = prefs.mic_enabled !== false;
+  voice.micDeviceId = prefs.mic_device_id || "";
+  voice.setSttMode(prefs.stt_mode || "auto");
+  if ($("#sttModeSelect")) $("#sttModeSelect").value = voice.sttMode;
+  syncMicUi({ state: voice.micEnabled ? "ready" : "off" });
+  refreshMicDevicesList(voice.micDeviceId).catch(() => {});
+  refreshBackendMicHint().catch(() => {});
+
   if ($("#setResponseLength")) $("#setResponseLength").value = pers.response_length || "short";
   if ($("#setCustomRules")) $("#setCustomRules").value = pers.custom_rules || "";
 
@@ -770,6 +878,54 @@ function bindEvents() {
   $("#btnVoiceStartOnce").onclick = () => voice.startSingleListening();
   $("#btnVoiceStopNow").onclick = () => voice.interruptNow("manual");
   $("#btnEmergencyStop").onclick = () => { stopActiveRun(true); toast("Stopped."); };
+
+  const toggleMicAccess = async (nextState) => {
+    const want = typeof nextState === "boolean" ? nextState : !voice.micEnabled;
+    const ok = await voice.setMicEnabled(want);
+    syncMicUi({ state: want ? (ok ? "allowed" : "error") : "off" });
+    if (want) await refreshMicDevicesList(voice.micDeviceId);
+    await saveMicPrefs();
+    toast(want ? (ok ? "Microphone enabled." : "Microphone ON (Windows Speech fallback ready if browser blocks).") : "Microphone turned OFF.");
+  };
+  if ($("#chkUseMic")) $("#chkUseMic").onchange = (e) => toggleMicAccess(e.target.checked);
+  if ($("#btnToggleMicQuick")) $("#btnToggleMicQuick").onclick = () => toggleMicAccess(!voice.micEnabled);
+  if ($("#btnCheckMic")) $("#btnCheckMic").onclick = async () => {
+    const btn = $("#btnCheckMic");
+    btn.disabled = true;
+    btn.textContent = "Checking...";
+    try {
+      const diag = await voice.checkMicrophone();
+      await refreshMicDevicesList(voice.micDeviceId);
+      const peakPct = Math.min(100, Math.round((diag.peakRms || 0) * 320));
+      if ($("#micLevelVal")) $("#micLevelVal").textContent = `${peakPct}%`;
+      if ($("#micMeterFill")) $("#micMeterFill").style.width = `${peakPct}%`;
+      if ($("#micDiagText")) $("#micDiagText").textContent = diag.summary || "Checked.";
+      syncMicUi({ state: diag.ok ? "allowed" : (voice.micEnabled ? "blocked" : "off") });
+      toast(diag.ok ? "Microphone check passed!" : (diag.summary || "Microphone issue detected."));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Check Microphone";
+    }
+  };
+  if ($("#btnOpenWinMic")) $("#btnOpenWinMic").onclick = async () => {
+    await apiJson("/api/voice/open-mic-settings", { method: "POST" }).catch(() => {});
+    toast("Opening Windows Microphone Privacy Settings...");
+  };
+  if ($("#btnRefreshMics")) $("#btnRefreshMics").onclick = async () => {
+    if (voice.micEnabled) await voice.enableMicrophone().catch(() => {});
+    const count = await refreshMicDevicesList(voice.micDeviceId);
+    toast(count ? `Found ${count} microphone(s).` : "No microphones reported yet.");
+  };
+  if ($("#micDeviceSelect")) $("#micDeviceSelect").onchange = async (e) => {
+    await voice.setMicDevice(e.target.value);
+    await saveMicPrefs();
+    toast("Microphone input device updated.");
+  };
+  if ($("#sttModeSelect")) $("#sttModeSelect").onchange = async (e) => {
+    voice.setSttMode(e.target.value);
+    await saveMicPrefs();
+    toast(`Speech input mode: ${e.target.value}`);
+  };
 
   $("#btnMuteToggle").onclick = () => {
     voice.setMute(!voice.muted);

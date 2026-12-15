@@ -35,8 +35,11 @@ from app.browser_inspector import (
 )
 from app.skills import load_skills, update_skill
 from app.voice_service import (
+    check_windows_mic_status,
     get_voice_catalog,
+    listen_windows_once,
     load_voice_config,
+    open_windows_mic_privacy,
     public_voice_config,
     save_voice_config,
     stream_neural_tts,
@@ -57,6 +60,9 @@ DEFAULT_UI_PREFS: dict[str, Any] = {
     "wake_word": "hey lyra",
     "barge_in_enabled": True,
     "barge_in_sensitivity": 0.045,
+    "mic_enabled": True,
+    "mic_device_id": "",
+    "stt_mode": "auto",  # auto | browser | windows
 }
 
 
@@ -135,6 +141,13 @@ class UIPrefsPatch(BaseModel):
     wake_word: str | None = None
     barge_in_enabled: bool | None = None
     barge_in_sensitivity: float | None = None
+    mic_enabled: bool | None = None
+    mic_device_id: str | None = None
+    stt_mode: str | None = None
+
+
+class ListenOnceReq(BaseModel):
+    timeout_sec: int = 8
 
 
 @router.get("/api/voice/catalog")
@@ -159,6 +172,22 @@ async def api_save_voice_config(req: VoiceConfigPatch) -> dict[str, Any]:
     patch = {k: v for k, v in req.model_dump().items() if v is not None}
     saved = save_voice_config(patch)
     return {"ok": True, **saved}
+
+
+@router.get("/api/voice/mic-status")
+async def api_voice_mic_status() -> dict[str, Any]:
+    return await asyncio.to_thread(check_windows_mic_status)
+
+
+@router.post("/api/voice/listen")
+async def api_voice_listen(req: ListenOnceReq | None = None) -> dict[str, Any]:
+    sec = req.timeout_sec if req else 8
+    return await asyncio.to_thread(listen_windows_once, sec)
+
+
+@router.post("/api/voice/open-mic-settings")
+async def api_voice_open_mic_settings() -> dict[str, Any]:
+    return await asyncio.to_thread(open_windows_mic_privacy)
 
 
 @router.post("/api/voice/prosody")
