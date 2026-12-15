@@ -705,6 +705,20 @@ def test_portable_user_paths_connections_and_window_controls() -> None:
         assert "btnUpdateGithub" in html
         setup_ps_txt = (ROOT / "build_setup_exe.ps1").read_text(encoding="utf-8")
         assert "taskkill /f /im Lyra.exe" in setup_ps_txt and "Migrate older installed settings" in setup_ps_txt
+        assert "UTF8Encoding($false)" in setup_ps_txt
+
+        # UTF-8 BOM resilience in settings.json loader
+        import app.config as cfg_mod
+        orig_sf = cfg_mod.SETTINGS_FILE
+        bom_file = ROOT / "workspace" / "_bom_settings_test.json"
+        try:
+            bom_file.write_bytes(b"\xef\xbb\xbf" + json.dumps({"api_key": "freellmapi-bomtest1234567890", "workspace": "./workspace"}).encode("utf-8"))
+            cfg_mod.SETTINGS_FILE = bom_file
+            bom_loaded = cfg_mod.load_settings()
+            assert bom_loaded.api_key == "freellmapi-bomtest1234567890"
+        finally:
+            cfg_mod.SETTINGS_FILE = orig_sf
+            bom_file.unlink(missing_ok=True)
 
         # Microphone controls, permissions, & Windows fallback verification
         assert all(eid in html for eid in ("chkUseMic", "btnToggleMicQuick", "btnCheckMic", "micDeviceSelect", "sttModeSelect"))

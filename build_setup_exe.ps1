@@ -27,7 +27,7 @@ try {
         if (Test-Path $SettingsSrc) {
             $cfgObj = Get-Content $SettingsSrc -Raw | ConvertFrom-Json
             $cfgObj.workspace = "./workspace"
-            Set-Content -Path (Join-Path $Stage "settings.json") -Value ($cfgObj | ConvertTo-Json -Depth 10) -Encoding UTF8
+            [System.IO.File]::WriteAllText((Join-Path $Stage "settings.json"), ($cfgObj | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
         }
         if (Test-Path $VoiceSrc) { Copy-Item $VoiceSrc (Join-Path $Stage "voice_config.json") -Force }
     }
@@ -56,7 +56,7 @@ if (Test-Path $cfgFile) {
         if ($cfg.max_steps -eq 25) { $cfg.max_steps = 0; $changed = $true }
         if ($cfg.max_tokens -lt 16384) { $cfg.max_tokens = 16384; $changed = $true }
         if ($changed) {
-            Set-Content -Path $cfgFile -Value ($cfg | ConvertTo-Json -Depth 10) -Encoding UTF8
+            [System.IO.File]::WriteAllText($cfgFile, ($cfg | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
         }
     } catch {}
 }

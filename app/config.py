@@ -131,7 +131,7 @@ def load_settings() -> AgentSettings:
     defaults = AgentSettings()
     if SETTINGS_FILE.exists():
         try:
-            raw: dict[str, Any] = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+            raw: dict[str, Any] = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
             merged = defaults.model_dump()
             for key, val in raw.items():
                 if key in merged and val is not None:

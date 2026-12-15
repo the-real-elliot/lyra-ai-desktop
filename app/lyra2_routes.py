@@ -82,7 +82,7 @@ def load_ui_prefs() -> dict[str, Any]:
             UI_PREFS_PATH.write_text(json.dumps(DEFAULT_UI_PREFS, indent=2), encoding="utf-8")
             return dict(DEFAULT_UI_PREFS)
         try:
-            raw = json.loads(UI_PREFS_PATH.read_text(encoding="utf-8"))
+            raw = json.loads(UI_PREFS_PATH.read_text(encoding="utf-8-sig"))
             merged = {**DEFAULT_UI_PREFS, **(raw if isinstance(raw, dict) else {})}
             merged["graphics_profile"] = _normalize_gfx(merged.get("graphics_profile"))
             return merged

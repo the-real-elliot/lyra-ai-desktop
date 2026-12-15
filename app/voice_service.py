@@ -164,7 +164,7 @@ def load_voice_config() -> dict[str, Any]:
         raw: dict[str, Any] = {}
         if VOICE_CONFIG_PATH.exists():
             try:
-                loaded = json.loads(VOICE_CONFIG_PATH.read_text(encoding="utf-8"))
+                loaded = json.loads(VOICE_CONFIG_PATH.read_text(encoding="utf-8-sig"))
                 if isinstance(loaded, dict):
                     raw = loaded
             except Exception:
@@ -203,7 +203,7 @@ def save_voice_config(patch: dict[str, Any]) -> dict[str, Any]:
         existing: dict[str, Any] = dict(DEFAULT_VOICE_CONFIG)
         if VOICE_CONFIG_PATH.exists():
             try:
-                loaded = json.loads(VOICE_CONFIG_PATH.read_text(encoding="utf-8"))
+                loaded = json.loads(VOICE_CONFIG_PATH.read_text(encoding="utf-8-sig"))
                 if isinstance(loaded, dict):
                     existing.update(loaded)
             except Exception:
@@ -520,11 +520,6 @@ async def stream_neural_tts(
             yield bytes(chunk["data"])
 
 
-def _win_no_window() -> int:
-    """Return CREATE_NO_WINDOW on Windows so subprocesses stay hidden."""
-    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-
-
 def check_windows_mic_status() -> dict[str, Any]:
     """Inspect Windows microphone privacy consent, sound devices, and native recognizer readiness."""
     if os.name != "nt":
@@ -561,7 +556,7 @@ def check_windows_mic_status() -> dict[str, Any]:
             capture_output=True,
             text=True,
             timeout=8,
-            creationflags=_win_no_window(),
+            creationflags=_win_no_window_flags(),
         )
         raw = (res.stdout or "").strip()
         if raw:
@@ -603,7 +598,7 @@ def listen_windows_once(timeout_sec: int = 8) -> dict[str, Any]:
             capture_output=True,
             text=True,
             timeout=sec + 8,
-            creationflags=_win_no_window(),
+            creationflags=_win_no_window_flags(),
         )
         raw = (proc.stdout or "").strip()
         if raw:
