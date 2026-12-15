@@ -181,6 +181,9 @@ function switchView(view) {
     loadMemories();
     loadCrmAndGmail();
   }
+  if (view === "settings") {
+    loadInstallStatus();
+  }
 }
 
 /* ---------- CHAT & STREAM ---------- */
@@ -218,19 +221,106 @@ async function loadActiveSession() {
     return;
   }
   for (const m of msgs) {
+    if (m.role === "tool") {
+      appendToolPill(m.name || "tool", m.arguments?.path || m.arguments?.command || "");
+      continue;
+    }
     appendChat(m.role === "user" ? "user" : "assistant", m.content, m.routed_via || "");
   }
 }
 
-function appendChat(role, content, meta = "") {
+function appendToolPill(toolName, target = "") {
+  const feed = $("#chatFeed");
+  const pill = document.createElement("div");
+  pill.className = "tool-pill-row";
+  const b = document.createElement("b");
+  b.textContent = toolName;
+  pill.appendChild(b);
+  if (target) {
+    const s = document.createElement("span");
+    s.textContent = `· ${String(target).slice(0, 72)}`;
+    pill.appendChild(s);
+  }
+  feed.appendChild(pill);
+  feed.scrollTop = feed.scrollHeight;
+}
+
+function renderFormattedContent(bodyEl, content) {
+  bodyEl.innerHTML = "";
+  const text = String(content || "");
+  const fenceRe = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g;
+  let lastIdx = 0;
+  let match;
+  while ((match = fenceRe.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      const before = text.slice(lastIdx, match.index).trim();
+      if (before) {
+        const seg = document.createElement("div");
+        seg.className = "msg-text-seg";
+        seg.textContent = before;
+        bodyEl.appendChild(seg);
+      }
+    }
+    const lang = match[1] || "code";
+    const code = match[2] || "";
+    const lineCount = code ? code.split("\n").length : 0;
+    const card = document.createElement("div");
+    card.className = "code-card";
+    const head = document.createElement("div");
+    head.className = "code-card-head";
+    const lbl = document.createElement("span");
+    lbl.textContent = `${lang} · ${lineCount} lines`;
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "copy-code-btn";
+    copyBtn.textContent = "Copy";
+    copyBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(code);
+        copyBtn.textContent = "Copied";
+        setTimeout(() => { copyBtn.textContent = "Copy"; }, 1400);
+      } catch {}
+    };
+    head.append(lbl, copyBtn);
+    const pre = document.createElement("pre");
+    pre.textContent = code;
+    card.append(head, pre);
+    bodyEl.appendChild(card);
+    lastIdx = fenceRe.lastIndex;
+  }
+  if (lastIdx < text.length) {
+    const tail = text.slice(lastIdx).trim();
+    if (tail) {
+      const seg = document.createElement("div");
+      seg.className = "msg-text-seg";
+      seg.textContent = tail;
+      bodyEl.appendChild(seg);
+    }
+  }
+  if (!bodyEl.childElementCount && text) {
+    const seg = document.createElement("div");
+    seg.className = "msg-text-seg";
+    seg.textContent = text;
+    bodyEl.appendChild(seg);
+  }
+}
+
+function createChatBubble(role, meta = "") {
   const feed = $("#chatFeed");
   const msg = document.createElement("div");
   msg.className = `msg ${role}`;
-  msg.innerHTML = `<div class="msg-head"><span>${role === "user" ? "YOU" : "LYRA"}</span><span></span></div><div></div>`;
+  msg.innerHTML = `<div class="msg-head"><span>${role === "user" ? "YOU" : "LYRA"}</span><span></span></div><div class="msg-body"></div>`;
   msg.querySelector(".msg-head span:last-child").textContent = meta;
-  msg.lastElementChild.textContent = content || "";
   feed.appendChild(msg);
   feed.scrollTop = feed.scrollHeight;
+  return msg;
+}
+
+function appendChat(role, content, meta = "") {
+  const msg = createChatBubble(role, meta);
+  renderFormattedContent(msg.lastElementChild, content || "");
+  $("#chatFeed").scrollTop = $("#chatFeed").scrollHeight;
+  return msg;
 }
 
 async function sendChat(rawText) {
@@ -249,8 +339,30 @@ async function sendChat(rawText) {
   state.streamAbort = abortCtrl;
   pushActivity(text.slice(0, 32));
 
+  const preview = $("#homeReplyPreview");
+  preview.textContent = "Thinking & preparing workflow...";
+  preview.classList.add("show");
+
   let replyText = "";
   let replyEmo = "cute";
+  let streamBuf = "";
+  let liveBubble = null;
+  let rafScheduled = false;
+
+  const flushLiveDelta = () => {
+    rafScheduled = false;
+    if (!liveBubble) liveBubble = createChatBubble("assistant", "streaming...");
+    const bodyEl = liveBubble.lastElementChild;
+    let pre = bodyEl.querySelector(".msg-text-seg");
+    if (!pre) {
+      pre = document.createElement("div");
+      pre.className = "msg-text-seg";
+      bodyEl.appendChild(pre);
+    }
+    pre.textContent = streamBuf;
+    const feed = $("#chatFeed");
+    feed.scrollTop = feed.scrollHeight;
+  };
 
   try {
     const res = await fetch("/api/chat/stream", {
@@ -281,20 +393,44 @@ async function sendChat(rawText) {
         if (!line.startsWith("data: ")) continue;
         let ev;
         try { ev = JSON.parse(line.slice(6)); } catch { continue; }
-        if (ev.type === "tool_call") {
+        if (ev.type === "status") {
+          if (ev.message && !replyText) preview.textContent = ev.message;
+        } else if (ev.type === "assistant_delta" && ev.delta) {
+          streamBuf += ev.delta;
+          if (!rafScheduled) {
+            rafScheduled = true;
+            requestAnimationFrame(flushLiveDelta);
+          }
+        } else if (ev.type === "tool_call") {
+          streamBuf = "";
+          if (liveBubble) {
+            liveBubble.remove();
+            liveBubble = null;
+          }
+          const target = ev.arguments?.path || ev.arguments?.command || ev.arguments?.url || "";
+          appendToolPill(ev.name, target);
           pushActivity(`${ev.name}`);
+          preview.textContent = target ? `${ev.name}: ${String(target).slice(0, 60)}` : `Running ${ev.name}...`;
         } else if (ev.type === "approval_required") {
           renderApprovalCard(ev);
           switchView("chat");
         } else if (ev.type === "assistant_message") {
           replyText = ev.content || "";
           replyEmo = ev.emotion || "cute";
-          appendChat("assistant", replyText, ev.routed_via || "");
-          const preview = $("#homeReplyPreview");
+          streamBuf = "";
+          if (liveBubble) {
+            liveBubble.querySelector(".msg-head span:last-child").textContent = ev.routed_via || "";
+            renderFormattedContent(liveBubble.lastElementChild, replyText);
+            liveBubble = null;
+          } else {
+            appendChat("assistant", replyText, ev.routed_via || "");
+          }
           preview.textContent = replyText.length > 180 ? replyText.slice(0, 177) + "..." : replyText;
           preview.classList.add("show");
         } else if (ev.type === "error") {
+          if (liveBubble) { liveBubble.remove(); liveBubble = null; }
           appendChat("assistant", `Error: ${ev.message}`, "error");
+          preview.textContent = `Error: ${ev.message}`;
           setCoreVisualState("offline");
         }
       }
@@ -440,9 +576,11 @@ function startTelemetryLoop() {
 async function checkHealth() {
   try {
     const h = await apiJson("/api/health");
-    const ok = Boolean(h.gateway_ok ?? h.ok ?? true);
+    const gw = h.gateway || {};
+    const ok = Boolean(gw.connected ?? h.gateway_ok ?? h.ok ?? true);
     $("#gatewayPill").classList.toggle("offline", !ok);
-    const count = h.models_count ? ` · ${h.models_count}` : "";
+    const modelTotal = Array.isArray(gw.models) ? gw.models.length : h.models_count;
+    const count = modelTotal ? ` · ${modelTotal}` : "";
     $("#gatewayText").textContent = ok ? `ONLINE${count}` : "OFFLINE";
     if (!ok && !voice.state?.startsWith("speaking")) setCoreVisualState("offline");
   } catch {
@@ -539,6 +677,7 @@ async function loadAllConfig() {
   $("#setModel").value = settings.model || "auto:reliable";
   $("#setWorkspace").value = settings.workspace || "";
   $("#setMaxSteps").value = settings.max_steps ?? 0;
+  if ($("#setMaxTokens")) $("#setMaxTokens").value = settings.max_tokens ?? 16384;
   $("#maskedKeyLabel").textContent = settings.api_key_masked || "preserved";
 
   // Adaptive quality selection on first launch if not manually chosen yet
@@ -556,6 +695,7 @@ async function saveAllConfig() {
     model: $("#setModel").value.trim(),
     workspace: $("#setWorkspace").value.trim(),
     max_steps: Number($("#setMaxSteps").value || 0),
+    max_tokens: Number($("#setMaxTokens")?.value || 16384),
     voice_output: $("#chkSpeakReplies").checked,
     voice_rate: Number($("#voiceRateRange").value),
   };
@@ -642,7 +782,9 @@ function bindEvents() {
   $("#btnLofiToggle").onclick = () => {
     if (!window.LyraLofi) return;
     const st = window.LyraLofi.toggle();
-    $("#btnLofiToggle").textContent = st.playing ? "⏸" : "▶";
+    $("#btnLofiToggle").innerHTML = st.playing
+      ? '<svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14"/><rect x="14" y="5" width="4" height="14"/></svg>'
+      : '<svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg>';
     $("#lofiTitle").textContent = st.title;
     $("#lofiSub").textContent = st.sub;
   };
@@ -734,6 +876,7 @@ function bindEvents() {
   };
 
   $("#btnSaveSettings").onclick = saveAllConfig;
+  bindInstallerButtons();
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") stopActiveRun(true);
@@ -757,8 +900,76 @@ async function init() {
   buildWaveDots();
   bindEvents();
   startClock();
-  await Promise.all([loadAllConfig(), loadSessions(), checkHealth()]);
+  await Promise.all([loadAllConfig(), loadSessions(), checkHealth(), loadInstallStatus()]);
   setInterval(checkHealth, 30000);
+}
+
+async function loadInstallStatus() {
+  try {
+    const st = await apiJson("/api/install/status");
+    const badge = $("#installStatusBadge");
+    const txt = $("#installStatusText");
+    if (badge) {
+      badge.textContent = st.installed ? "Installed on PC" : "Portable Mode";
+      badge.classList.toggle("live", Boolean(st.installed));
+    }
+    if (txt) {
+      const exeNote = st.dist_exe_exists ? `Standalone Lyra.exe (${st.dist_exe_size_mb} MB) ready` : "Python desktop launcher ready";
+      txt.textContent = st.installed
+        ? `${exeNote} · Installed at ${st.install_dir}`
+        : `${exeNote} · Click "Install LYRA on PC" or drop Install_LYRA_AI.bat into Antigravity.`;
+    }
+    if ($("#chkRunAtStartup")) $("#chkRunAtStartup").checked = Boolean(st.startup_shortcut_exists);
+  } catch {}
+}
+
+function bindInstallerButtons() {
+  $("#btnInstallPc")?.addEventListener("click", async () => {
+    const btn = $("#btnInstallPc");
+    btn.disabled = true;
+    btn.textContent = "Installing...";
+    try {
+      const res = await apiJson("/api/install/pc", {
+        method: "POST",
+        body: JSON.stringify({ run_at_startup: Boolean($("#chkRunAtStartup")?.checked) }),
+      });
+      if (res.ok) {
+        toast("Installed LYRA to PC (Desktop & Start Menu shortcuts added)!");
+      } else {
+        toast(`Install failed: ${res.error || "Unknown error"}`);
+      }
+      await loadInstallStatus();
+    } catch (e) {
+      toast(`Install error: ${e.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Install LYRA on PC (Desktop + Start Menu)";
+    }
+  });
+
+  $("#btnDownloadInstaller")?.addEventListener("click", () => {
+    window.location.href = "/api/install/download";
+    toast("Downloading Install_LYRA_AI.bat...");
+  });
+
+  $("#btnSaveInstallerDesktop")?.addEventListener("click", async () => {
+    try {
+      const res = await apiJson("/api/install/export-bat", { method: "POST" });
+      toast(res.ok ? `Saved ${res.path}` : "Could not export installer");
+    } catch (e) {
+      toast(`Export error: ${e.message}`);
+    }
+  });
+
+  $("#btnUninstallPc")?.addEventListener("click", async () => {
+    try {
+      await apiJson("/api/install/uninstall", { method: "POST" });
+      toast("Removed LYRA Windows shortcuts.");
+      await loadInstallStatus();
+    } catch (e) {
+      toast(`Uninstall error: ${e.message}`);
+    }
+  });
 }
 
 init().catch((e) => console.error(e));

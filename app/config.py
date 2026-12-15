@@ -86,7 +86,7 @@ class AgentSettings(BaseModel):
     auto_approve: bool = os.getenv("AGENT_AUTO_APPROVE", "true").lower() == "true"
     tool_mode: str = os.getenv("AGENT_TOOL_MODE", "auto")  # auto | native | prompt
     max_steps: int = 0  # 0 = Unlimited continuous execution until done or stopped
-    max_tokens: int = 8192
+    max_tokens: int = 16384
     temperature: float = 0.2
     working_hours: str = "24/7"
     cpu_limit_pct: int = 90
@@ -119,7 +119,13 @@ def load_settings() -> AgentSettings:
                     merged[key] = val
             if raw.get("max_steps") == 25 and not raw.get("max_steps_custom"):
                 merged["max_steps"] = 0
-            if isinstance(merged.get("system_prompt"), str) and merged["system_prompt"].startswith("You are JARVIS"):
+            if raw.get("max_tokens") == 8192 and not raw.get("max_tokens_custom"):
+                merged["max_tokens"] = 16384
+            old_prompt = merged.get("system_prompt")
+            if isinstance(old_prompt, str) and (
+                old_prompt.startswith("You are JARVIS")
+                or old_prompt.startswith("You are an autonomous PC AI Agent running directly")
+            ):
                 merged["system_prompt"] = PRESET_PROMPTS.get(merged.get("preset", "pc_operator"), PRESET_PROMPTS["pc_operator"])
             if not merged.get("api_key") and defaults.api_key:
                 merged["api_key"] = defaults.api_key
@@ -134,5 +140,6 @@ def save_settings(settings: AgentSettings) -> AgentSettings:
     Path(settings.workspace).mkdir(parents=True, exist_ok=True)
     payload = settings.model_dump()
     payload["max_steps_custom"] = True
+    payload["max_tokens_custom"] = True
     SETTINGS_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return settings

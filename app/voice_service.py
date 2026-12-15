@@ -71,8 +71,16 @@ DEFAULT_VOICE_CONFIG: dict[str, Any] = {
 
 CURATED_VOICES: list[dict[str, Any]] = [
     {
+        "name": "o6qTxWUeRyzRYZyUNDVJ",
+        "label": "ElevenLabs — Irina (Energetic Girl Feminine · Paid Library)",
+        "gender": "Female",
+        "culture": "en-US",
+        "provider": "elevenlabs",
+        "recommended_profile": "playful",
+    },
+    {
         "name": "FGY2WhTYpPnrIDTdsKH5",
-        "label": "ElevenLabs — Laura (Bright Girl Feminine · Active)",
+        "label": "ElevenLabs — Laura (Bright Girl Feminine · Free Tier)",
         "gender": "Female",
         "culture": "en-US",
         "provider": "elevenlabs",

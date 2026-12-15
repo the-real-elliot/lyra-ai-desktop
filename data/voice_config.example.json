@@ -1,6 +1,6 @@
 {
   "provider": "auto",
-  "elevenlabs_api_key": "YOUR_ELEVENLABS_API_KEY_HERE",
+  "elevenlabs_api_key": "",
   "elevenlabs_base_url": "https://api.elevenlabs.io/v1",
   "elevenlabs_voice_id": "FGY2WhTYpPnrIDTdsKH5",
   "elevenlabs_voice_name": "Laura",

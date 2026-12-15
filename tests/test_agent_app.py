@@ -16,7 +16,13 @@ from fastapi.testclient import TestClient
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from app.agent import RunController, _extract_prompt_tool_calls, run_agent_turn
+from app.agent import (
+    RunController,
+    _compact_history,
+    _extract_prompt_tool_calls,
+    _salvage_truncated_write_file,
+    run_agent_turn,
+)
 from app.config import AgentSettings
 from app.crm import create_lead, delete_lead
 from app.memory import add_memory, delete_memory, list_memories
@@ -466,21 +472,200 @@ def test_inbuilt_browser_and_inspector() -> None:
         srv.server_close()
 
 
+def test_unlimited_1000_plus_lines_salvage_continuation_and_compaction() -> None:
+    # 1) History compaction must never create an orphan role='tool' message at split boundary
+    history: list[dict[str, object]] = [
+        {"role": "user", "content": "Build huge app"},
+        {"role": "assistant", "content": "Starting build"},
+    ]
+    for i in range(30):
+        tid = f"c_{i}"
+        history.append({"role": "assistant", "content": None, "tool_calls": [{"id": tid, "type": "function", "function": {"name": "write_file", "arguments": "{}"}}]})
+        history.append({"role": "tool", "tool_call_id": tid, "content": '{"ok": true}'})
+    compacted = _compact_history(history, files_modified=["huge_1050.py"])
+    first_tail_after_summary = compacted[3]
+    assert first_tail_after_summary.get("role") != "tool", "Orphan tool message leaked past compaction boundary!"
+
+    # 2) Truncated JSON salvager handles escapes and incomplete trailing \u sequence cleanly
+    salvaged, ok = _salvage_truncated_write_file('{"path": "big.py", "content": "a = 1\\nprint(\\"hi\\")\\u12')
+    assert ok and salvaged is not None
+    assert salvaged["path"] == "big.py" and 'print("hi")' in salvaged["content"]
+
+    # 3) End-to-end 1,050-line write across truncated native tool_call salvage + append=True + 12-part prose continuation
+    part1 = "\n".join(f"line_{i} = {i}" for i in range(1, 301)) + "\n"
+    part2 = "\n".join(f"line_{i} = {i}" for i in range(301, 1051)) + "\n"
+    truncated_raw_args = '{"path": "huge_1050.py", "content": ' + json.dumps(part1)[:-1]  # Cut closing quote & brace
+
+    state = {"req": 0}
+
+    class MassiveMockGateway(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8", errors="ignore")
+            req_json = json.loads(raw)
+            state["req"] += 1
+            n = state["req"]
+
+            if n == 1:
+                body = {
+                    "choices": [{
+                        "finish_reason": "length",
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{
+                                "id": "call_trunc_1",
+                                "type": "function",
+                                "function": {"name": "write_file", "arguments": truncated_raw_args},
+                            }],
+                        },
+                    }]
+                }
+            elif n == 2:
+                # Verify LLM received partial_salvaged signal
+                assert "partial_salvaged" in raw
+                body = {
+                    "choices": [{
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{
+                                "id": "call_append_2",
+                                "type": "function",
+                                "function": {
+                                    "name": "write_file",
+                                    "arguments": json.dumps({"path": "huge_1050.py", "content": part2, "append": True}),
+                                },
+                            }],
+                        },
+                    }]
+                }
+            elif n <= 13:
+                # 11 length-capped prose parts (past legacy cap of 8!)
+                chunk_idx = n - 2
+                body = {
+                    "choices": [{
+                        "finish_reason": "length",
+                        "message": {"role": "assistant", "content": f"[C{chunk_idx}]"},
+                    }]
+                }
+            else:
+                body = {
+                    "choices": [{
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "[DONE_12]"},
+                    }]
+                }
+
+            payload = json.dumps(body).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("x-routed-via", "mock/unlimited")
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MassiveMockGateway)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            sess = create_session("1050 Line Salvage & 12-Part Continuation Test")
+            settings = AgentSettings(
+                base_url=f"http://127.0.0.1:{port}/v1",
+                api_key="freellmapi-test",
+                model="auto:reliable",
+                workspace=tmp,
+                auto_approve=True,
+                max_steps=0,
+                max_tokens=16384,
+            )
+            ctrl = RunController()
+
+            async def _run() -> list[dict[str, object]]:
+                out = []
+                async for ev in run_agent_turn(sess["id"], "Write 1050 lines", settings, ctrl):
+                    out.append(ev)
+                return out
+
+            events = asyncio.run(_run())
+            delete_session(sess["id"])
+            out_file = Path(tmp) / "huge_1050.py"
+            assert out_file.exists()
+            written_lines = out_file.read_text(encoding="utf-8").splitlines()
+            assert len(written_lines) == 1050, f"Expected 1050 lines, got {len(written_lines)}"
+            assert written_lines[0] == "line_1 = 1" and written_lines[-1] == "line_1050 = 1050"
+            final_msgs = [e.get("content", "") for e in events if e.get("type") == "assistant_message"]
+            assert any("[C11]" in str(m) and "[DONE_12]" in str(m) for m in final_msgs)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_pc_installer_and_single_file_bundle() -> None:
+    from app.installer import install_on_windows, sync_installer_file, uninstall_from_windows
+
+    bat = sync_installer_file()
+    assert bat.exists()
+    text = bat.read_text(encoding="utf-8")
+    assert "#__LYRA_PS_START__" in text and "https://github.com/the-real-elliot/lyra-ai-desktop" in text
+
+    with tempfile.TemporaryDirectory() as tmp:
+        t = Path(tmp)
+        res = install_on_windows(
+            run_at_startup=True,
+            install_dir_override=t / "install",
+            desktop_dir_override=t / "desktop",
+            programs_dir_override=t / "programs",
+            startup_dir_override=t / "startup",
+            register_arp=False,
+        )
+        assert res["ok"] is True, res
+        assert (t / "desktop" / "LYRA.lnk").exists()
+        assert (t / "programs" / "LYRA" / "LYRA.lnk").exists()
+        assert (t / "programs" / "LYRA" / "Uninstall LYRA.lnk").exists()
+        assert (t / "startup" / "LYRA.lnk").exists()
+        assert (t / "install" / "Uninstall_LYRA.bat").exists()
+
+        uninstall_from_windows(
+            install_dir_override=t / "install",
+            desktop_dir_override=t / "desktop",
+            programs_dir_override=t / "programs",
+            startup_dir_override=t / "startup",
+            remove_arp=False,
+        )
+        assert not (t / "desktop" / "LYRA.lnk").exists()
+        assert not (t / "programs" / "LYRA").exists()
+
+    with TestClient(app) as client:
+        st = client.get("/api/install/status")
+        assert st.status_code == 200 and st.json().get("installer_file_exists") is True
+        dl = client.get("/api/install/download")
+        assert dl.status_code == 200 and "#__LYRA_PS_START__" in dl.text
+
+
 if __name__ == "__main__":
-    print("1/8 Testing HTTP endpoints & API key masking...", flush=True)
+    print("1/10 Testing HTTP endpoints & API key masking...", flush=True)
     test_http_endpoints_and_key_masking()
-    print("2/8 Testing memory secret redaction & security policies...", flush=True)
+    print("2/10 Testing memory secret redaction & security policies...", flush=True)
     test_memory_secret_redaction_and_permissions()
-    print("3/8 Testing file, verification, & shell tools...", flush=True)
+    print("3/10 Testing file, verification, & shell tools...", flush=True)
     test_file_verify_and_shell_tools()
-    print("4/8 Testing 502 failover, >25 unlimited steps, & length continuation...", flush=True)
+    print("4/10 Testing 502 failover, >25 unlimited steps, & length continuation...", flush=True)
     test_502_failover_length_continuation_and_unlimited_steps()
-    print("5/8 Testing 24/7 task crash recovery...", flush=True)
+    print("5/10 Testing 24/7 task crash recovery...", flush=True)
     test_task_crash_recovery()
-    print("6/8 Testing LYRA 2.0 personality, emotion voice, WebP assets, LOW mode & evals...", flush=True)
+    print("6/10 Testing LYRA 2.0 personality, emotion voice, WebP assets, LOW mode & evals...", flush=True)
     test_lyra2_personality_voice_assets_and_evals()
-    print("7/8 Testing ElevenLabs Hizume (PJVnSwEv2rcQhD2Eh8hi) refinement & streaming...", flush=True)
+    print("7/10 Testing ElevenLabs Hizume (PJVnSwEv2rcQhD2Eh8hi) refinement & streaming...", flush=True)
     test_elevenlabs_hizume_voice_refinement()
-    print("8/8 Testing In-Built Chromium Browser & AI Visual Inspection...", flush=True)
+    print("8/10 Testing In-Built Chromium Browser & AI Visual Inspection...", flush=True)
     test_inbuilt_browser_and_inspector()
+    print("9/10 Testing 1,050+ line write_file salvage, 12-part continuation & compaction...", flush=True)
+    test_unlimited_1000_plus_lines_salvage_continuation_and_compaction()
+    print("10/10 Testing Windows PC installer, shortcuts & Antigravity single-file bundle...", flush=True)
+    test_pc_installer_and_single_file_bundle()
     print("ALL TESTS PASSED", flush=True)

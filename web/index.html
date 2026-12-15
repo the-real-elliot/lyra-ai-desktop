@@ -53,13 +53,34 @@
       <!-- LEFT NAVIGATION RAIL -->
       <aside class="left-hud">
         <nav class="hud-nav" aria-label="Primary navigation">
-          <button class="nav-item active" data-view="home"><span class="nav-ico">⌂</span><span>Home</span></button>
-          <button class="nav-item" data-view="chat"><span class="nav-ico">💬</span><span>Chat</span></button>
-          <button class="nav-item" data-view="browser"><span class="nav-ico">🌐</span><span>Browser</span></button>
-          <button class="nav-item" data-view="voice"><span class="nav-ico">🎙</span><span>Voice</span></button>
-          <button class="nav-item" data-view="apps"><span class="nav-ico">⊞</span><span>Apps</span></button>
-          <button class="nav-item" data-view="notes"><span class="nav-ico">≡</span><span>Notes</span></button>
-          <button class="nav-item" data-view="settings"><span class="nav-ico">⚙</span><span>Settings</span></button>
+          <button class="nav-item active" data-view="home">
+            <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 10.5L12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19z"/><path d="M9.5 20.5v-6h5v6"/></svg></span>
+            <span>Home</span>
+          </button>
+          <button class="nav-item" data-view="chat">
+            <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 14.5a2 2 0 0 1-2 2H8l-4 3.5V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/></svg></span>
+            <span>Chat</span>
+          </button>
+          <button class="nav-item" data-view="browser">
+            <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><ellipse cx="12" cy="12" rx="4" ry="9"/></svg></span>
+            <span>Browser</span>
+          </button>
+          <button class="nav-item" data-view="voice">
+            <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8.5 21h7"/></svg></span>
+            <span>Voice</span>
+          </button>
+          <button class="nav-item" data-view="apps">
+            <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.2"/></svg></span>
+            <span>Apps</span>
+          </button>
+          <button class="nav-item" data-view="notes">
+            <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9"/></svg></span>
+            <span>Notes</span>
+          </button>
+          <button class="nav-item" data-view="settings">
+            <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .32 1.76l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.6 1.6 0 0 0-1.76-.32 1.6 1.6 0 0 0-1 1.46V21a2 2 0 1 1-4 0v-.09a1.6 1.6 0 0 0-1-1.46 1.6 1.6 0 0 0-1.76.32l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.6 1.6 0 0 0 .32-1.76 1.6 1.6 0 0 0-1.46-1H3a2 2 0 1 1 0-4h.09a1.6 1.6 0 0 0 1.46-1 1.6 1.6 0 0 0-.32-1.76l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.6 1.6 0 0 0 1.76.32h.08a1.6 1.6 0 0 0 1-1.46V3a2 2 0 1 1 4 0v.09a1.6 1.6 0 0 0 1 1.46 1.6 1.6 0 0 0 1.76-.32l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.6 1.6 0 0 0-.32 1.76v.08a1.6 1.6 0 0 0 1.46 1H21a2 2 0 1 1 0 4h-.09a1.6 1.6 0 0 0-1.46 1z"/></svg></span>
+            <span>Settings</span>
+          </button>
         </nav>
 
         <div class="quote-card">
@@ -68,15 +89,17 @@
         </div>
 
         <div class="lofi-card">
-          <div class="lofi-art" aria-hidden="true">♪</div>
+          <div class="lofi-art" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>
+          </div>
           <div class="lofi-meta">
             <div class="lofi-title" id="lofiTitle">Midnight</div>
             <div class="lofi-sub" id="lofiSub">Lo-fi Vibes</div>
           </div>
           <div class="lofi-ctrls">
-            <button id="btnLofiPrev" title="Previous">⏮</button>
-            <button id="btnLofiToggle" title="Play / Pause">▶</button>
-            <button id="btnLofiNext" title="Next">⏭</button>
+            <button id="btnLofiPrev" title="Previous"><svg viewBox="0 0 24 24"><path d="M6 6v12M18 6l-8 6 8 6z"/></svg></button>
+            <button id="btnLofiToggle" title="Play / Pause"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></button>
+            <button id="btnLofiNext" title="Next"><svg viewBox="0 0 24 24"><path d="M18 6v12M6 6l8 6-8 6z"/></svg></button>
           </div>
         </div>
       </aside>
@@ -103,7 +126,7 @@
           <div class="home-bottom-stack">
             <div class="wave-dots" id="waveDots" aria-hidden="true"></div>
             <form class="command-pill" id="homeCommandForm">
-              <button type="button" class="pill-mic-btn" id="btnHomeMic" title="Speak (Alt+Space)">🎙</button>
+              <button type="button" class="pill-mic-btn" id="btnHomeMic" title="Speak (Alt+Space)" aria-label="Speak"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8.5 21h7"/></svg></button>
               <input id="homeInput" type="text" autocomplete="off" placeholder="I'm listening..." />
               <button type="submit" class="pill-send-btn" id="btnHomeSend">Send</button>
             </form>
@@ -139,7 +162,7 @@
           <div class="approval-stack" id="approvalStack"></div>
 
           <form class="chat-compose" id="chatForm">
-            <button type="button" class="pill-mic-btn" id="btnChatMic" title="Voice Input">🎙</button>
+            <button type="button" class="pill-mic-btn" id="btnChatMic" title="Voice Input" aria-label="Speak"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8.5 21h7"/></svg></button>
             <input id="chatInput" type="text" autocomplete="off" placeholder="Ask Lyra anything or tell her what to build..." />
             <label class="chk-pill"><input type="checkbox" id="chkTeamMode" /> Team</label>
             <button type="submit" class="pill-send-btn">Send</button>
@@ -402,7 +425,8 @@
               <div class="form-col">
                 <label>Voice ID / Character
                   <select id="setElVoiceId">
-                    <option value="FGY2WhTYpPnrIDTdsKH5">Laura — Bright Girl Feminine (Recommended)</option>
+                    <option value="o6qTxWUeRyzRYZyUNDVJ">Irina — Energetic Girl Feminine (Paid ElevenLabs Library)</option>
+                    <option value="FGY2WhTYpPnrIDTdsKH5">Laura — Bright Girl Feminine (Free Tier)</option>
                     <option value="EXAVITQu4vr4xnSDxMaL">Sarah — Soft Warm Feminine</option>
                     <option value="Xb7hH8MSUJpSbSDYk0k2">Alice — Clear Friendly Feminine</option>
                     <option value="PJVnSwEv2rcQhD2Eh8hi">Hizume (Paid ElevenLabs Plan Only)</option>
@@ -437,9 +461,27 @@
                 </label>
                 <div class="row-gap">
                   <label style="flex:1">Workspace <input id="setWorkspace" /></label>
-                  <label style="width:110px">Max Steps (0=∞) <input id="setMaxSteps" type="number" min="0" value="0" /></label>
+                  <label style="width:108px">Max Steps (0=∞) <input id="setMaxSteps" type="number" min="0" value="0" /></label>
+                  <label style="width:124px">Max Tokens/Turn <input id="setMaxTokens" type="number" min="1024" max="131072" step="1024" value="16384" /></label>
                 </div>
               </div>
+            </div>
+          </div>
+
+          <div class="inner-card" style="margin-top:12px">
+            <div class="panel-head" style="margin-bottom:8px;padding-bottom:8px">
+              <div>
+                <h3 style="margin:0">Windows PC Installer &amp; Antigravity One-File Bundle</h3>
+                <p class="sub" id="installStatusText">Install natively to Windows or export Install_LYRA_AI.bat for Antigravity.</p>
+              </div>
+              <span class="tag-pill" id="installStatusBadge">Checking...</span>
+            </div>
+            <div class="row-gap wrap">
+              <button class="pill-send-btn" id="btnInstallPc">Install LYRA on PC (Desktop + Start Menu)</button>
+              <button class="mini-btn" id="btnDownloadInstaller">Download Installer (.bat)</button>
+              <button class="mini-btn" id="btnSaveInstallerDesktop">Save .bat to Desktop</button>
+              <label class="chk-pill"><input type="checkbox" id="chkRunAtStartup" /> Launch on Startup</label>
+              <button class="stop-mini-btn" id="btnUninstallPc" style="margin-left:auto">Uninstall Shortcuts</button>
             </div>
           </div>
         </section>
@@ -463,7 +505,7 @@
         </div>
 
         <div class="greeting-card">
-          <div class="greet-icon">☾</div>
+          <div class="greet-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z"/></svg></div>
           <div>
             <div class="greet-title" id="greetTitle">Good Evening</div>
             <div class="greet-sub">Let's make today productive.</div>

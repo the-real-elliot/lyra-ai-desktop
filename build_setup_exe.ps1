@@ -1,0 +1,192 @@
+param([switch]$Public)
+$ErrorActionPreference = "Stop"
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $Root
+
+$LyraExe = Join-Path $Root "dist\Lyra.exe"
+if (-not (Test-Path $LyraExe)) {
+    throw "dist\Lyra.exe not found at $LyraExe"
+}
+
+$Stage = Join-Path $Root "_iexpress_stage"
+if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $Stage | Out-Null
+
+try {
+    Copy-Item $LyraExe (Join-Path $Stage "Lyra.exe") -Force
+    Copy-Item (Join-Path $Root "setup_freellmapi.ps1") (Join-Path $Stage "setup_freellmapi.ps1") -Force
+
+    if ($Public) {
+        # Secret-free public build for GitHub Releases
+        Copy-Item (Join-Path $Root "data\settings.example.json") (Join-Path $Stage "settings.example.json") -Force
+        Copy-Item (Join-Path $Root "data\voice_config.example.json") (Join-Path $Stage "voice_config.example.json") -Force
+    } else {
+        # Local personal setup packaging
+        $SettingsSrc = Join-Path $Root "data\settings.json"
+        $VoiceSrc = Join-Path $Root "data\voice_config.json"
+        if (Test-Path $SettingsSrc) { Copy-Item $SettingsSrc (Join-Path $Stage "settings.json") -Force }
+        if (Test-Path $VoiceSrc) { Copy-Item $VoiceSrc (Join-Path $Stage "voice_config.json") -Force }
+    }
+
+    $SetupShortcutsPs = @'
+$ErrorActionPreference = "Stop"
+$inst = Join-Path $env:LOCALAPPDATA "Programs\LYRA"
+$desk = [Environment]::GetFolderPath("Desktop")
+$prog = Join-Path ([Environment]::GetFolderPath("Programs")) "LYRA"
+New-Item -ItemType Directory -Force -Path $inst | Out-Null
+New-Item -ItemType Directory -Force -Path $prog | Out-Null
+
+$deskLnk = Join-Path $desk "LYRA.lnk"
+$progLnk = Join-Path $prog "LYRA.lnk"
+$unBat = Join-Path $inst "Uninstall_LYRA.bat"
+$target = Join-Path $inst "Lyra.exe"
+
+$wsh = New-Object -ComObject WScript.Shell
+foreach ($p in @($deskLnk, $progLnk)) {
+    $s = $wsh.CreateShortcut($p)
+    $s.TargetPath = $target
+    $s.WorkingDirectory = $inst
+    $s.Description = "LYRA Desktop AI OS (FreeLLMAPI Connected)"
+    $s.Save()
+}
+
+$unLines = @(
+    "@echo off",
+    "del /f /q `"$deskLnk`" >nul 2>&1",
+    "rmdir /s /q `"$prog`" >nul 2>&1",
+    "reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\LYRA_AI_Desktop /f >nul 2>&1",
+    "echo LYRA shortcuts removed. Program files are in %LOCALAPPDATA%\Programs\LYRA."
+)
+Set-Content -Path $unBat -Value ($unLines -join "`r`n") -Encoding ASCII
+
+$us = $wsh.CreateShortcut((Join-Path $prog "Uninstall LYRA.lnk"))
+$us.TargetPath = $unBat
+$us.WorkingDirectory = $inst
+$us.Save()
+
+$rk = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LYRA_AI_Desktop"
+New-Item -Path $rk -Force | Out-Null
+Set-ItemProperty -Path $rk -Name "DisplayName" -Value "LYRA - Autonomous Desktop AI"
+Set-ItemProperty -Path $rk -Name "Publisher" -Value "LYRA AI"
+Set-ItemProperty -Path $rk -Name "DisplayVersion" -Value "2.0.0"
+Set-ItemProperty -Path $rk -Name "InstallLocation" -Value $inst
+Set-ItemProperty -Path $rk -Name "UninstallString" -Value "`"$unBat`""
+'@
+    Set-Content -Path (Join-Path $Stage "setup_shortcuts.ps1") -Value $SetupShortcutsPs -Encoding UTF8
+
+    $SetupCmd = @'
+@echo off
+setlocal EnableExtensions
+set "SRC=%~dp0"
+set "INST=%LOCALAPPDATA%\Programs\LYRA"
+echo =================================================
+echo   LYRA Desktop AI + FreeLLMAPI Setup
+echo =================================================
+if not exist "%INST%\data" mkdir "%INST%\data"
+
+echo [1/4] Installing LYRA executable...
+copy /y "%SRC%Lyra.exe" "%INST%\Lyra.exe" >nul
+if errorlevel 1 (
+    if not exist "%INST%\Lyra.exe" (
+        echo [ERR] Could not write %INST%\Lyra.exe
+        pause
+        exit /b 1
+    )
+    echo [*] Existing Lyra.exe is running; keeping binary and updating settings and shortcuts.
+)
+
+echo [2/4] Installing FreeLLMAPI config and voice profile...
+copy /y "%SRC%setup_freellmapi.ps1" "%INST%\setup_freellmapi.ps1" >nul
+if exist "%SRC%settings.json" copy /y "%SRC%settings.json" "%INST%\data\settings.json" >nul
+if exist "%SRC%voice_config.json" copy /y "%SRC%voice_config.json" "%INST%\data\voice_config.json" >nul
+if exist "%SRC%settings.example.json" if not exist "%INST%\data\settings.json" copy /y "%SRC%settings.example.json" "%INST%\data\settings.json" >nul
+if exist "%SRC%voice_config.example.json" if not exist "%INST%\data\voice_config.json" copy /y "%SRC%voice_config.example.json" "%INST%\data\voice_config.json" >nul
+
+if not exist "%INST%\freellmapi-desktop\FreeLLMAPI.exe" (
+    if exist "%USERPROFILE%\.gemini\antigravity\scratch\pc-ai-agent\freellmapi-desktop\FreeLLMAPI.exe" (
+        cmd /c mklink /J "%INST%\freellmapi-desktop" "%USERPROFILE%\.gemini\antigravity\scratch\pc-ai-agent\freellmapi-desktop" >nul 2>&1
+    )
+)
+
+echo [3/4] Checking FreeLLMAPI local gateway...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%INST%\setup_freellmapi.ps1"
+
+echo [4/4] Creating Desktop and Start Menu shortcuts...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%SRC%setup_shortcuts.ps1"
+
+echo [OK] Installed at: %INST%
+echo [OK] Desktop shortcut created: LYRA.lnk
+if not "%LYRA_NO_LAUNCH%"=="1" (
+    echo [*] Launching LYRA...
+    start "" /d "%INST%" "%INST%\Lyra.exe"
+)
+exit /b 0
+'@
+    Set-Content -Path (Join-Path $Stage "setup_run.cmd") -Value $SetupCmd -Encoding ASCII
+
+    if ($Public) {
+        $TargetExe = Join-Path $Root "dist\LYRA_Setup_Public.exe"
+        if (Test-Path $TargetExe) { Remove-Item $TargetExe -Force }
+    } else {
+        $TargetExe = Join-Path $Root "setup.exe"
+        $DistSetup = Join-Path $Root "dist\LYRA_Setup.exe"
+        if (Test-Path $TargetExe) { Remove-Item $TargetExe -Force }
+    }
+
+    $files = Get-ChildItem -Path $Stage -File | Sort-Object Name
+    $fileDefs = @()
+    $fileRefs = @()
+    for ($i = 0; $i -lt $files.Count; $i++) {
+        $fileDefs += "FILE$i=""$($files[$i].Name)"""
+        $fileRefs += "%FILE$i%="
+    }
+
+    $SedPath = Join-Path $Stage "lyra_setup.sed"
+    $Sed = @"
+[Version]
+Class=IEXPRESS
+SEDVersion=3
+[Options]
+PackagePurpose=InstallApp
+ShowInstallProgramWindow=1
+HideExtractAnimation=0
+UseLongFileName=1
+InsideCompressed=0
+CAB_FixedSize=0
+CAB_ResvCodeSigning=0
+RebootMode=N
+InstallPrompt=
+DisplayLicense=
+FinishMessage=
+TargetName=$TargetExe
+FriendlyName=LYRA Desktop AI Setup
+AppLaunched=cmd.exe /c setup_run.cmd
+PostInstallCmd=<None>
+AdminQuietInstCmd=
+UserQuietInstCmd=
+SourceFiles=SourceFiles
+[Strings]
+$($fileDefs -join "`r`n")
+[SourceFiles]
+SourceFiles0=$Stage\
+[SourceFiles0]
+$($fileRefs -join "`r`n")
+"@
+    Set-Content -Path $SedPath -Value $Sed -Encoding ASCII
+
+    Write-Host "[*] Packing setup.exe with Windows IExpress (no rebuild)..." -ForegroundColor Cyan
+    $proc = Start-Process -FilePath "C:\Windows\System32\iexpress.exe" -ArgumentList "/N", "/Q", $SedPath -Wait -PassThru -NoNewWindow
+    if ($proc.ExitCode -ne 0 -or -not (Test-Path $TargetExe)) {
+        throw "IExpress failed with exit code $($proc.ExitCode)"
+    }
+    if ($Public) {
+        Write-Host "[OK] Built secret-free public installer: $TargetExe" -ForegroundColor Green
+    } else {
+        Copy-Item $TargetExe $DistSetup -Force
+        Write-Host "[OK] Built setup.exe: $TargetExe" -ForegroundColor Green
+        Write-Host "[OK] Built dist copy: $DistSetup" -ForegroundColor Green
+    }
+}
+finally {
+    if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force -ErrorAction SilentlyContinue }
+}

@@ -46,6 +46,13 @@ from app.gmail_service import (
     send_gmail_message,
     start_oauth_connect,
 )
+from app.installer import (
+    export_installer_to_desktop,
+    get_install_status,
+    install_on_windows,
+    sync_installer_file,
+    uninstall_from_windows,
+)
 from app.memory import add_memory, delete_memory, list_memories, update_memory
 from app.orchestrator import list_agent_roles, run_with_agent
 from app.permissions import is_path_authorized, list_audit_logs, log_audit
@@ -168,6 +175,10 @@ class MediaControlRequest(BaseModel):
 
 class LaunchAppRequest(BaseModel):
     target: str
+
+
+class PcInstallRequest(BaseModel):
+    run_at_startup: bool = False
 
 
 class SaveFileRequest(BaseModel):
@@ -794,3 +805,41 @@ async def api_open_desktop_app(req: LaunchAppRequest) -> dict[str, Any]:
         subprocess.Popen(["cmd.exe", "/c", "start", "", target], shell=False)
     log_audit("user", "open_app", req.target, "ok")
     return {"ok": True, "opened": req.target}
+
+
+# --- One-Click Windows PC Installer & Single-File Bundle ---
+@app.get("/api/install/status")
+async def api_install_status() -> dict[str, Any]:
+    return await asyncio.to_thread(get_install_status)
+
+
+@app.post("/api/install/pc")
+async def api_install_pc(req: PcInstallRequest | None = None) -> dict[str, Any]:
+    startup = bool(req.run_at_startup) if req else False
+    res = await asyncio.to_thread(install_on_windows, run_at_startup=startup)
+    log_audit("user", "install_pc", res.get("install_dir", ""), "ok" if res.get("ok") else "failed")
+    return res
+
+
+@app.post("/api/install/export-bat")
+async def api_export_installer_bat() -> dict[str, Any]:
+    res = await asyncio.to_thread(export_installer_to_desktop)
+    log_audit("user", "export_installer_bat", res.get("path", ""), "ok")
+    return res
+
+
+@app.get("/api/install/download")
+async def api_download_installer_bat():
+    bat_path = await asyncio.to_thread(sync_installer_file)
+    return FileResponse(
+        bat_path,
+        filename=bat_path.name,
+        media_type="application/octet-stream",
+    )
+
+
+@app.post("/api/install/uninstall")
+async def api_uninstall_pc() -> dict[str, Any]:
+    res = await asyncio.to_thread(uninstall_from_windows)
+    log_audit("user", "uninstall_pc", "LYRA.lnk", "ok")
+    return res

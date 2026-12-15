@@ -102,7 +102,8 @@ def _build_system_message(
         f"- OS: Windows\n"
         f"- Active Workspace Directory: {settings.workspace}\n"
         f"- Authorized Extra Directories: {', '.join(settings.authorized_dirs) or 'None'}\n"
-        f"- Write complete files without arbitrary line truncation."
+        f"- Write complete production files without arbitrary 25-line limits or placeholders; "
+        f"for giant files (>350 lines), write part 1 (append=false) and continue seamlessly with write_file(..., append=true)."
     )
     if mem_block:
         parts.append(mem_block)
@@ -111,22 +112,34 @@ def _build_system_message(
     return "\n\n".join(parts)
 
 
-def _compact_history(llm_messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _compact_history(
+    llm_messages: list[dict[str, Any]],
+    files_modified: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """Keep initial user goal + compact older turns when long tasks exceed 40 messages."""
     if len(llm_messages) <= 40:
         return llm_messages
     head = llm_messages[:2]
-    middle = llm_messages[2:-24]
-    tail = llm_messages[-24:]
+    split_idx = max(2, len(llm_messages) - 24)
+    # Never start tail on a role='tool' message without its preceding assistant tool_calls
+    while split_idx > 2 and llm_messages[split_idx].get("role") == "tool":
+        split_idx -= 1
+    middle = llm_messages[2:split_idx]
+    tail = llm_messages[split_idx:]
     summary_items = []
     for m in middle:
         role = m.get("role", "")
         txt = str(m.get("content") or "").strip().replace("\n", " ")
         if txt:
             summary_items.append(f"{role}: {txt[:140]}")
+    files_note = (
+        f"\nFiles created/updated so far: {', '.join(files_modified)}"
+        if files_modified
+        else ""
+    )
     compacted_note = {
         "role": "system",
-        "content": "Earlier task execution summary:\n" + "\n".join(summary_items[-20:]),
+        "content": "Earlier task execution summary:\n" + "\n".join(summary_items[-20:]) + files_note,
     }
     return head + [compacted_note] + tail
 
@@ -363,23 +376,40 @@ async def _call_llm_resilient(
             await emit_event({"type": "assistant_delta", "delta": piece})
 
         for stream_try in (True, False):
-            try:
-                code, data, routed, err = await _post_completion_once(
-                    base, headers, payload, stream_try, controller.cancel_event, _on_delta
-                )
-            except Exception as exc:
-                code, data, routed, err = 599, {}, None, f"Connection error: {exc}"
+            max_tok_retries = 3
+            while max_tok_retries > 0:
+                max_tok_retries -= 1
+                try:
+                    code, data, routed, err = await _post_completion_once(
+                        base, headers, payload, stream_try, controller.cancel_event, _on_delta
+                    )
+                except Exception as exc:
+                    code, data, routed, err = 599, {}, None, f"Connection error: {exc}"
 
-            if code == 200:
-                return True, data, routed, prompt_mode, ""
+                if code == 200:
+                    return True, data, routed, prompt_mode, ""
 
-            if code == 400 and not prompt_mode and ("tool" in err.lower() or "function" in err.lower()):
-                prompt_mode = True
-                payload.pop("tools", None)
-                payload.pop("tool_choice", None)
-                continue
+                if code in {400, 422} and (
+                    "max_tokens" in err.lower()
+                    or "max_completion_tokens" in err.lower()
+                    or "maximum" in err.lower()
+                ):
+                    cur_max = int(payload.get("max_tokens") or 8192)
+                    if cur_max > 8192:
+                        payload["max_tokens"] = 8192
+                        continue
+                    if cur_max > 4096:
+                        payload["max_tokens"] = 4096
+                        continue
 
-            # If streaming itself failed with 400/502, try non-streaming once on same model
+                if code == 400 and not prompt_mode and ("tool" in err.lower() or "function" in err.lower()):
+                    prompt_mode = True
+                    payload.pop("tools", None)
+                    payload.pop("tool_choice", None)
+                    continue
+                break
+
+            # If streaming itself failed with 400/422/502, try non-streaming once on same model
             if stream_try and code in {400, 422, 502}:
                 last_err = f"API error {code}: {err}"
                 continue
@@ -396,12 +426,73 @@ async def _call_llm_resilient(
 
 
 def _needs_continuation(content: str, finish_reason: str | None) -> bool:
-    """Detect whether output hit token limits or stopped inside an unclosed code fence."""
+    """Detect whether output hit token limits or stopped inside an unclosed code/tool fence."""
     if finish_reason == "length":
         return True
     if content and content.count("```") % 2 == 1:
         return True
+    if content and content.count("<tool_call>") > content.count("</tool_call>"):
+        return True
     return False
+
+
+_SIMPLE_ESCAPES = {
+    '"': '"',
+    "\\": "\\",
+    "/": "/",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
+
+
+def _extract_partial_json_string(raw: str, key: str) -> str | None:
+    """Safely decode complete characters of a string field from truncated JSON."""
+    m = re.search(rf'"{re.escape(key)}"\s*:\s*"', raw)
+    if not m:
+        return None
+    i = m.end()
+    n = len(raw)
+    out: list[str] = []
+    while i < n:
+        ch = raw[i]
+        if ch == '"':
+            return "".join(out)
+        if ch == "\\":
+            if i + 1 >= n:
+                break
+            nxt = raw[i + 1]
+            if nxt in _SIMPLE_ESCAPES:
+                out.append(_SIMPLE_ESCAPES[nxt])
+                i += 2
+                continue
+            if nxt == "u":
+                if i + 5 >= n:
+                    break
+                try:
+                    out.append(chr(int(raw[i + 2 : i + 6], 16)))
+                    i += 6
+                    continue
+                except ValueError:
+                    break
+            out.append(nxt)
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _salvage_truncated_write_file(raw_args: str) -> tuple[dict[str, Any] | None, bool]:
+    """Recover partial write_file arguments when an upstream call hits max_tokens."""
+    path = _extract_partial_json_string(raw_args, "path")
+    content = _extract_partial_json_string(raw_args, "content")
+    if not path or content is None or content == "":
+        return None, False
+    append = bool(re.search(r'"append"\s*:\s*true\b', raw_args, re.IGNORECASE))
+    return {"path": path, "content": content, "append": append}, True
 
 
 async def run_agent_turn(
@@ -449,7 +540,7 @@ async def run_agent_turn(
             user_prompt=user_prompt,
             extra_role_prompt=extra_role_prompt,
         )
-        compacted = _compact_history(session["llm_messages"])
+        compacted = _compact_history(session["llm_messages"], files_modified=files_modified)
         messages_payload = [{"role": "system", "content": sys_msg}] + compacted
 
         ev_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
@@ -488,16 +579,18 @@ async def run_agent_turn(
         content = msg.get("content") or ""
         native_calls = msg.get("tool_calls") or []
 
-        # Automatic length/code-fence continuation when no tool call is present
+        # Automatic length/code-fence continuation when no tool call is present (up to 256 chunks + repeat guard)
         cont_count = 0
-        while not native_calls and _needs_continuation(content, finish_reason) and cont_count < 8:
+        prev_cont_chunk = ""
+        dup_streak = 0
+        while not native_calls and _needs_continuation(content, finish_reason) and cont_count < 256:
             if controller.cancel_event.is_set():
                 yield {"type": "cancelled", "message": "Stopped by user."}
                 return
             cont_count += 1
             yield {"type": "status", "message": f"[{agent_name}] Continuing long output (part {cont_count + 1})..."}
             cont_msgs = messages_payload + [
-                {"role": "assistant", "content": content},
+                {"role": "assistant", "content": content[-16000:]},
                 {
                     "role": "user",
                     "content": (
@@ -518,28 +611,63 @@ async def run_agent_turn(
             more = (c_choice.get("message") or {}).get("content") or ""
             if not more:
                 break
+            if more == prev_cont_chunk:
+                dup_streak += 1
+                if dup_streak >= 2:
+                    break
+            else:
+                dup_streak = 0
+            prev_cont_chunk = more
             content += more
 
         parsed_calls: list[dict[str, Any]] = []
+        sanitized_native_calls: list[dict[str, Any]] = []
         if native_calls:
             for tc in native_calls:
                 fn = tc.get("function") or {}
                 name = fn.get("name")
                 raw_args = fn.get("arguments") or "{}"
+                salvaged = False
                 try:
                     args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
                 except Exception:
                     args = {}
+                    if name == "write_file" and isinstance(raw_args, str):
+                        recovered, ok_rec = _salvage_truncated_write_file(raw_args)
+                        if ok_rec and recovered:
+                            args = recovered
+                            salvaged = True
+                tid = tc.get("id") or f"call_{uuid.uuid4().hex[:10]}"
                 parsed_calls.append({
-                    "id": tc.get("id") or f"call_{uuid.uuid4().hex[:10]}",
+                    "id": tid,
                     "name": name,
                     "arguments": args if isinstance(args, dict) else {},
+                    "_salvaged": salvaged,
                 })
+                sanitized_native_calls.append({
+                    "id": tid,
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "arguments": json.dumps(args) if isinstance(args, dict) else "{}",
+                    },
+                })
+            native_calls = sanitized_native_calls
         elif content:
             extracted, cleaned = _extract_prompt_tool_calls(content)
             if extracted:
                 parsed_calls = extracted
                 content = cleaned
+            elif '"name"' in content and '"write_file"' in content:
+                recovered, ok_rec = _salvage_truncated_write_file(content)
+                if ok_rec and recovered:
+                    parsed_calls = [{
+                        "id": f"call_{uuid.uuid4().hex[:10]}",
+                        "name": "write_file",
+                        "arguments": recovered,
+                        "_salvaged": True,
+                    }]
+                    content = ""
 
         if not parsed_calls:
             content, _emo, _expr = _clean_and_classify(content, user_prompt)
@@ -639,6 +767,14 @@ async def run_agent_turn(
                     result = {"ok": False, "error": str(exc)}
 
             clean_res = _sanitize_result_for_storage(result)
+            if tc.get("_salvaged") and clean_res.get("ok"):
+                clean_res["partial_salvaged"] = True
+                clean_res["continuation_required"] = True
+                clean_res["note"] = (
+                    f"Output hit max_tokens; {clean_res.get('bytes', 0)} bytes written cleanly to "
+                    f"{clean_res.get('path')}. Call write_file(path={clean_res.get('path')!r}, "
+                    "append=true, content=...) immediately starting from the next character until complete."
+                )
             log_audit(
                 agent_name,
                 tname,

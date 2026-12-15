@@ -15,10 +15,12 @@ _LOCK = threading.Lock()
 
 RESPONSE_LENGTH_GUIDANCE: dict[str, str] = {
     "short": (
-        "RESPONSE LENGTH — SHORT (DEFAULT):\n"
+        "RESPONSE LENGTH — SHORT (CONVERSATION ONLY):\n"
         "- For casual conversation, greetings, or simple questions: answer in 1–2 short, natural sentences.\n"
         "- No filler intros, never echo the user's question back verbatim, and avoid robotic assistant sign-offs.\n"
-        "- Exception: When actively writing code files, terminal outputs, or debugging reports, deliver complete code with zero line limits."
+        "- CRITICAL EXCEPTION: When writing code (to files OR directly in chat), generating multi-file apps, "
+        "long scripts, debugging reports, or when the user asks for full/extended output, NEVER apply any sentence "
+        "or 25-line limit — output complete, unbroken code with zero placeholders."
     ),
     "balanced": "RESPONSE LENGTH — BALANCED:\n- Keep casual chat concise (2–3 sentences) and provide clear explanations when asked.",
     "detailed": "RESPONSE LENGTH — DETAILED:\n- Provide thorough walkthroughs, design details, and examples while staying conversational.",

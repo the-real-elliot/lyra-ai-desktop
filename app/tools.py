@@ -745,7 +745,11 @@ OPENAI_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "write_file",
-            "description": "Create or overwrite (or append to) a file on the PC.",
+            "description": (
+                "Create, overwrite, or append to a file on the PC with zero line limits. "
+                "For huge files (>350 lines), write the opening section (append=false) and "
+                "stream remaining sections seamlessly with append=true."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
