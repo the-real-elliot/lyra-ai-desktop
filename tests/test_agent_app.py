@@ -682,6 +682,10 @@ def test_portable_user_paths_connections_and_window_controls() -> None:
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert "pywebview-drag-region" in html and "btnWinFullscreen" in html and "btnWinClose" in html
     assert "senior_engineer" in html and "website_architect" not in html
+    vjs = (ROOT / "web" / "voice_engine.js").read_text(encoding="utf-8")
+    assert "unlockAudio" in vjs and "playsinline" in vjs
+    css = (ROOT / "web" / "styles.css").read_text(encoding="utf-8")
+    assert "@media (max-width: 920px)" in css and "minmax(0, 1fr)" in css
 
     # Expanded skills & connections API live verification
     skills = load_skills()

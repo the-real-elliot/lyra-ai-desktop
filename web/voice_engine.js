@@ -28,12 +28,17 @@ export class LyraVoiceEngine {
 
     this._audioEl = new Audio();
     this._audioEl.preload = "auto";
+    this._audioEl.setAttribute("playsinline", "");
+    this._audioUnlocked = false;
     this._currentBlobUrl = null;
     this._speechAbort = null;
     this._utteranceSeq = 0;
     this._isSpeaking = false;
     this._pulseTimer = null;
     this._bargeHits = 0;
+    if ("speechSynthesis" in window && window.speechSynthesis) {
+      try { window.speechSynthesis.getVoices(); } catch {}
+    }
 
     // Mic meter for ring visualization (strictly read-only, never alters speaker audio)
     this._micStream = null;
@@ -95,9 +100,32 @@ export class LyraVoiceEngine {
     }, 55);
   }
 
+  unlockAudio() {
+    if (this._audioUnlocked) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC && (!this._micCtx || this._micCtx.state === "suspended")) {
+        this._micCtx = this._micCtx || new AC();
+        this._micCtx.resume?.().catch(() => {});
+      }
+      // Minimal silent WAV pulse preserves mobile/desktop autoplay permission across async API fetches
+      this._audioEl.muted = true;
+      this._audioEl.src = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+      const p = this._audioEl.play();
+      if (p && typeof p.then === "function") {
+        p.then(() => {
+          this._audioEl.pause();
+          this._audioEl.muted = false;
+          this._audioEl.removeAttribute("src");
+          this._audioUnlocked = true;
+        }).catch(() => { this._audioEl.muted = false; });
+      }
+    } catch {}
+  }
+
   async enableMicrophone() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      this.onError("Microphone unavailable in this browser.");
+      this.onError("Microphone requires localhost or HTTPS in this browser.");
       return false;
     }
     if (this._micStream) return true;
@@ -135,6 +163,11 @@ export class LyraVoiceEngine {
   }
 
   async startAlwaysListening() {
+    this.unlockAudio();
+    if (!this._SpeechRecognition) {
+      this.onError("Voice dictation requires Chrome, Edge, or Safari. Spoken replies remain active.");
+      return false;
+    }
     this.alwaysListen = true;
     const ok = await this.enableMicrophone();
     if (!ok) return false;
@@ -150,6 +183,11 @@ export class LyraVoiceEngine {
   }
 
   async startSingleListening() {
+    this.unlockAudio();
+    if (!this._SpeechRecognition) {
+      this.onError("Voice dictation requires Chrome, Edge, or Safari; type your command below.");
+      return false;
+    }
     const ok = await this.enableMicrophone();
     if (!ok) return false;
     this._startSpeechRecognition();
@@ -373,6 +411,7 @@ export class LyraVoiceEngine {
 
   _finishSpeech() {
     this._isSpeaking = false;
+    this._bargeHits = 0;
     if (this._currentBlobUrl) {
       URL.revokeObjectURL(this._currentBlobUrl);
       this._currentBlobUrl = null;

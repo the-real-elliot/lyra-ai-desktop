@@ -231,6 +231,7 @@ def save_voice_config(patch: dict[str, Any]) -> dict[str, Any]:
         existing["use_speaker_boost"] = bool(existing.get("use_speaker_boost", True))
 
         VOICE_CONFIG_PATH.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    _BLOCKED_VOICE_IDS.clear()
     return public_voice_config()
 
 
@@ -453,8 +454,9 @@ async def stream_neural_tts(
     api_key = (cfg.get("elevenlabs_api_key") or "").strip()
     provider_pref = (cfg.get("provider") or "auto").lower()
     base_url = cfg.get("elevenlabs_base_url", "https://api.elevenlabs.io/v1")
+    explicit_non_el = bool(voice_name and ("neural" in voice_name.lower() or "desktop" in voice_name.lower()))
 
-    if api_key and provider_pref in ("auto", "elevenlabs"):
+    if api_key and provider_pref in ("auto", "elevenlabs") and not explicit_non_el:
         primary_id = prosody["elevenlabs"]["voice_id"]
         if primary_id in _BLOCKED_VOICE_IDS and provider_pref == "auto":
             primary_id = ELEVENLABS_PREMADE_FEMALE_FALLBACK

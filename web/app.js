@@ -327,6 +327,7 @@ function appendChat(role, content, meta = "") {
 async function sendChat(rawText) {
   const text = (rawText || "").trim();
   if (!text) return;
+  voice.unlockAudio();
   if (state.running) stopActiveRun(false);
   if (!state.activeSessionId) await loadSessions();
 
@@ -783,11 +784,19 @@ function bindEvents() {
     $("#voiceRateVal").textContent = voice.voiceRate.toFixed(2);
   };
   $("#voiceChoiceSelect").onchange = async (e) => {
-    voice.voiceName = e.target.value;
-    $("#setElVoiceId").value = e.target.value;
-    await apiJson("/api/voice/config", { method: "POST", body: JSON.stringify({ elevenlabs_voice_id: e.target.value }) });
+    const val = e.target.value;
+    voice.voiceName = val;
+    if (/^[A-Za-z0-9]{15,}$/.test(val)) {
+      $("#setElVoiceId").value = val;
+      await apiJson("/api/voice/config", { method: "POST", body: JSON.stringify({ elevenlabs_voice_id: val }) });
+    } else {
+      await apiJson("/api/settings", { method: "POST", body: JSON.stringify({ voice_name: val }) });
+    }
   };
-  $("#btnTestVoice").onclick = () => voice.speak($("#voiceTestInput").value, { emotion: "happy" });
+  $("#btnTestVoice").onclick = () => {
+    voice.unlockAudio();
+    voice.speak($("#voiceTestInput").value, { emotion: "happy" });
+  };
 
   $("#btnLofiToggle").onclick = () => {
     if (!window.LyraLofi) return;
