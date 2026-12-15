@@ -176,14 +176,29 @@ function syncMicUi(info = null) {
 async function refreshMicDevicesList(selectedId = "") {
   const sel = $("#micDeviceSelect");
   if (!sel) return 0;
-  const devs = await voice.listMicDevices();
+  const [devs, st] = await Promise.all([
+    voice.listMicDevices(),
+    apiJson("/api/voice/mic-status").catch(() => ({})),
+  ]);
+  const capDevs = Array.isArray(st?.capture_devices) ? st.capture_devices : [];
   const targetId = selectedId || voice.micDeviceId || "";
   sel.innerHTML = "";
   const defOpt = document.createElement("option");
   defOpt.value = "";
   defOpt.textContent = "System Default Microphone";
   sel.appendChild(defOpt);
+
+  const seenLabels = new Set();
+  for (const cd of capDevs) {
+    const opt = document.createElement("option");
+    opt.value = cd.id;
+    opt.textContent = `${cd.name} (Direct Hardware)`;
+    sel.appendChild(opt);
+    seenLabels.add((cd.name || "").toLowerCase());
+  }
   for (const d of devs) {
+    const low = (d.label || "").toLowerCase();
+    if (!low || Array.from(seenLabels).some((s) => low.includes(s))) continue;
     const opt = document.createElement("option");
     opt.value = d.deviceId;
     opt.textContent = d.label || "Microphone";
@@ -194,7 +209,9 @@ async function refreshMicDevicesList(selectedId = "") {
   } else {
     sel.value = "";
   }
-  return devs.length;
+  const chosenOpt = sel.selectedOptions?.[0];
+  voice.micDeviceLabel = chosenOpt && sel.value ? chosenOpt.textContent.replace(" (Direct Hardware)", "") : "";
+  return Math.max(devs.length, capDevs.length);
 }
 
 async function refreshBackendMicHint() {
@@ -208,8 +225,9 @@ async function refreshBackendMicHint() {
       diagEl.textContent = "Windows Microphone Privacy is set to Deny. Click 'Windows Privacy' to allow access.";
       syncMicUi({ state: "blocked" });
     } else if (st.native_stt_ready) {
-      const cnt = Array.isArray(st.devices) ? st.devices.length : 0;
-      diagEl.textContent = `Windows Speech ready (${st.recognizer || "en-US"}) · ${cnt} audio device(s) detected. Click 'Check Microphone' to test level.`;
+      const capCnt = Array.isArray(st.capture_devices) ? st.capture_devices.length : 0;
+      const firstName = st.capture_devices?.[0]?.name || "Default Mic";
+      diagEl.textContent = `${st.recognizer || "Voice STT"} ready · ${capCnt} mic(s) (${firstName}). Click 'Check Microphone' to test level.`;
     }
   } catch {}
 }
@@ -918,9 +936,11 @@ function bindEvents() {
     toast(count ? `Found ${count} microphone(s).` : "No microphones reported yet.");
   };
   if ($("#micDeviceSelect")) $("#micDeviceSelect").onchange = async (e) => {
-    await voice.setMicDevice(e.target.value);
+    const opt = e.target.selectedOptions?.[0];
+    const lbl = opt && e.target.value ? opt.textContent.replace(" (Direct Hardware)", "") : "";
+    await voice.setMicDevice(e.target.value, lbl);
     await saveMicPrefs();
-    toast("Microphone input device updated.");
+    toast(`Microphone updated: ${lbl || "System Default"}`);
   };
   if ($("#sttModeSelect")) $("#sttModeSelect").onchange = async (e) => {
     voice.setSttMode(e.target.value);

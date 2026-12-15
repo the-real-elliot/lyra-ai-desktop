@@ -731,10 +731,18 @@ def test_portable_user_paths_connections_and_window_controls() -> None:
         ajs = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
         assert all(tok in ajs for tok in ("btnToggleMicQuick", "refreshMicDevicesList", "saveMicPrefs"))
 
-        r_mic = client.get("/api/voice/mic-status")
+        r_mic = client.get("/api/voice/mic-status?probe=1")
         assert r_mic.status_code == 200
         mic_data = r_mic.json()
         assert mic_data.get("ok") is True and "os_mic_allowed" in mic_data and not mic_data.get("error")
+        assert isinstance(mic_data.get("capture_devices"), list)
+
+        r_stop_listen = client.post("/api/voice/listen/stop")
+        assert r_stop_listen.status_code == 200 and r_stop_listen.json().get("ok") is True
+
+        import base64 as _b64
+        r_tr = client.post("/api/voice/transcribe", json={"audio_b64": _b64.b64encode(b"too_short").decode(), "mime_type": "audio/wav", "filename": "t.wav"})
+        assert r_tr.status_code == 200 and r_tr.json().get("ok") is False
 
         r_old_prefs = client.get("/api/ui-prefs").json()
         r_save = client.post(

@@ -19,6 +19,7 @@ export class LyraVoiceEngine {
     this.enabled = opts.enabled !== false;
     this.micEnabled = opts.micEnabled !== false;
     this.micDeviceId = opts.micDeviceId || "";
+    this.micDeviceLabel = opts.micDeviceLabel || "";
     this.sttMode = opts.sttMode || "auto"; // auto | browser | windows
     this.alwaysListen = Boolean(opts.alwaysListen);
     this.bargeInEnabled = opts.bargeInEnabled !== false;
@@ -54,7 +55,9 @@ export class LyraVoiceEngine {
     this._recActive = false;
     this._recErrorCount = 0;
     this._fatalRecError = false;
+    this._manualAbort = false;
     this._winListening = false;
+    this._winAbortCtrl = null;
     this._restartTimer = null;
 
     if ("speechSynthesis" in window && window.speechSynthesis) {
@@ -149,11 +152,13 @@ export class LyraVoiceEngine {
     return ok;
   }
 
-  async setMicDevice(deviceId) {
+  async setMicDevice(deviceId, label = "") {
     this.micDeviceId = deviceId || "";
+    if (label) this.micDeviceLabel = label;
+    else if (!deviceId) this.micDeviceLabel = "";
     const wasActive = Boolean(this._micStream);
     this._releaseMicStream();
-    if (wasActive && this.micEnabled) {
+    if (wasActive && this.micEnabled && !this.micDeviceId.startsWith("winmm:")) {
       return await this.enableMicrophone();
     }
     return true;
@@ -207,7 +212,8 @@ export class LyraVoiceEngine {
     }
 
     const baseConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
-    const preferred = this.micDeviceId
+    const useExact = this.micDeviceId && !this.micDeviceId.startsWith("winmm:");
+    const preferred = useExact
       ? { audio: { ...baseConstraints, deviceId: { exact: this.micDeviceId } } }
       : { audio: baseConstraints };
 
@@ -215,8 +221,7 @@ export class LyraVoiceEngine {
       try {
         this._micStream = await navigator.mediaDevices.getUserMedia(preferred);
       } catch (firstErr) {
-        if (this.micDeviceId) {
-          this.micDeviceId = "";
+        if (useExact) {
           this._micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         } else {
           throw firstErr;
@@ -271,9 +276,14 @@ export class LyraVoiceEngine {
       }
     } catch {}
 
+    const q = new URLSearchParams({
+      probe: this.micEnabled ? "1" : "0",
+      device_id: this.micDeviceId || "",
+      device_label: this.micDeviceLabel || "",
+    });
     let backendStatus = {};
     try {
-      const r = await fetch("/api/voice/mic-status");
+      const r = await fetch(`/api/voice/mic-status?${q.toString()}`);
       if (r.ok) backendStatus = await r.json();
     } catch {}
 
@@ -285,6 +295,7 @@ export class LyraVoiceEngine {
         nativeStt: Boolean(backendStatus.native_stt_ready),
         browserStt: Boolean(this._SpeechRecognition),
         devices: await this.listMicDevices(),
+        captureDevices: backendStatus.capture_devices || [],
         peakRms: 0,
         summary: "Microphone toggle is OFF. Enable 'Use Microphone (Allow)' to activate.",
       };
@@ -292,7 +303,7 @@ export class LyraVoiceEngine {
 
     const capOk = await this.enableMicrophone();
     const devices = await this.listMicDevices();
-    let peakRms = 0;
+    let peakRms = Number(backendStatus.peak_rms || 0);
     if (capOk) {
       for (let i = 0; i < 8; i++) {
         await new Promise((r) => setTimeout(r, 45));
@@ -303,18 +314,20 @@ export class LyraVoiceEngine {
     const osAllowed = backendStatus.os_mic_allowed !== false;
     const nativeStt = Boolean(backendStatus.native_stt_ready);
     const browserStt = Boolean(this._SpeechRecognition);
+    const activeDev = backendStatus.active_device || this.micDeviceLabel || this._lastMicLabel || devices[0]?.label || "System Default";
+    const peakPct = Math.min(100, Math.round((peakRms || 0) * 320));
     let summary = "";
     if (!osAllowed) {
       summary = "Blocked by Windows Privacy Settings. Click 'Windows Privacy' and allow microphone access.";
     } else if (!capOk && !nativeStt) {
       summary = "Browser mic blocked and native Windows speech recognizer unavailable.";
     } else if (!capOk && nativeStt) {
-      summary = "Browser mic unavailable here; Windows Native Speech fallback is ready (" + (backendStatus.recognizer || "en-US") + ").";
-    } else if (!devices.length) {
+      summary = `Direct Hardware Mic ready (${activeDev} · peak ${peakPct}%) via ${backendStatus.recognizer || "Windows STT"}.`;
+    } else if (!devices.length && !(backendStatus.capture_devices || []).length) {
       summary = "No audio input device detected on PC.";
     } else {
-      const sttDesc = browserStt ? "Browser WebSpeech + Windows fallback ready" : nativeStt ? "Windows Native Speech ready" : "Hardware mic ready";
-      summary = `Mic OK (${this._lastMicLabel || devices[0].label}) · ${devices.length} input(s) · ${sttDesc}.`;
+      const sttDesc = backendStatus.scribe_ready ? "ElevenLabs Scribe AI + WebSpeech ready" : nativeStt ? "Browser WebSpeech + Windows Speech ready" : "Hardware mic ready";
+      summary = `Mic OK (${activeDev} · peak ${peakPct}%) · ${sttDesc}.`;
     }
 
     return {
@@ -323,54 +336,88 @@ export class LyraVoiceEngine {
       osMicAllowed: osAllowed,
       nativeStt,
       browserStt,
-      activeLabel: this._lastMicLabel || (devices[0]?.label || ""),
+      activeLabel: activeDev,
       devices,
+      captureDevices: backendStatus.capture_devices || [],
       peakRms,
       backendDevices: backendStatus.devices || [],
       summary,
     };
   }
 
+  _useDirectBackendCapture() {
+    if (this.sttMode === "windows") return true;
+    if (this.sttMode === "browser") return false;
+    // Desktop WebView2 (Lyra.exe) lacks Google WebSpeech cloud servers; direct WinMM + Scribe has 0ms lag
+    if (Boolean(window.pywebview?.api)) return true;
+    if (!this._SpeechRecognition) return true;
+    if (this.micDeviceId && this.micDeviceId.startsWith("winmm:")) return true;
+    return false;
+  }
+
   async _listenViaWindowsBackend() {
     if (!this.micEnabled || this._winListening || this.muted || this._isSpeaking) return false;
+    this._manualAbort = false;
     this._winListening = true;
-    this._setState("listening", "Windows Mic");
-    this.onTranscript("Listening via Windows Microphone...", false);
+    const devLabel = this.micDeviceLabel || this._lastMicLabel || "Microphone";
+    this._setState("listening", devLabel);
+    this.onTranscript(`Listening (${devLabel})... speak naturally.`, false);
+
+    const ac = new AbortController();
+    this._winAbortCtrl = ac;
     try {
       const res = await fetch("/api/voice/listen", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ timeout_sec: 8 }),
+        signal: ac.signal,
+        body: JSON.stringify({
+          timeout_sec: 9,
+          device_id: this.micDeviceId || "",
+          device_label: this.micDeviceLabel || "",
+        }),
       });
       const data = await res.json().catch(() => ({}));
       this._winListening = false;
+      this._winAbortCtrl = null;
+      if (data.peak_rms) this.onAudioLevel(Number(data.peak_rms), 0);
+
       if (data.ok && data.text) {
         this.onTranscript(data.text, true);
         this.onFinalSpeech(data.text);
-        if (this.alwaysListen && !this.muted && this.micEnabled) {
-          this._restartTimer = setTimeout(() => this._listenViaWindowsBackend(), 350);
+        if (this.alwaysListen && !this.muted && this.micEnabled && !this._manualAbort) {
+          this._restartTimer = setTimeout(() => this._listenViaWindowsBackend(), 320);
         } else if (!this._isSpeaking) {
           this._setState("idle");
         }
         return true;
       }
-      if (data.error && !String(data.error).includes("No speech")) {
-        this.onError(`Windows Mic: ${data.error}`);
-      } else {
-        this.onTranscript("No speech heard — tap Mic and speak clearly.", false);
+
+      if (data.cancelled || this._manualAbort) {
+        if (!this._isSpeaking) this._setState("idle");
+        return false;
       }
-      if (this.alwaysListen && !this.muted && this.micEnabled && (!data.error || String(data.error).includes("No speech"))) {
-        this._restartTimer = setTimeout(() => this._listenViaWindowsBackend(), 450);
+
+      const errMsg = String(data.error || "");
+      const isQuiet = errMsg.includes("No speech");
+      if (errMsg && !isQuiet) {
+        this.onError(`Mic: ${errMsg}`);
       } else {
-        if (this.alwaysListen && data.error && !String(data.error).includes("No speech")) {
-          this.alwaysListen = false;
-        }
+        this.onTranscript(errMsg || "No speech heard — tap Mic and speak clearly.", false);
+      }
+
+      if (this.alwaysListen && !this.muted && this.micEnabled && (isQuiet || !errMsg)) {
+        this._restartTimer = setTimeout(() => this._listenViaWindowsBackend(), 380);
+      } else {
+        if (this.alwaysListen && errMsg && !isQuiet) this.alwaysListen = false;
         if (!this._isSpeaking) this._setState("idle");
       }
       return false;
     } catch (err) {
       this._winListening = false;
-      this.onError(`Mic backend error: ${err?.message || err}`);
+      this._winAbortCtrl = null;
+      if (err?.name !== "AbortError" && !this._manualAbort) {
+        this.onError(`Mic backend error: ${err?.message || err}`);
+      }
       if (!this._isSpeaking) this._setState("idle");
       return false;
     }
@@ -382,14 +429,14 @@ export class LyraVoiceEngine {
       this.onError("Microphone is OFF — toggle 'Use Microphone (Allow)' in Voice tab first.");
       return false;
     }
+    this._manualAbort = false;
     this.alwaysListen = true;
     this._fatalRecError = false;
     this._recErrorCount = 0;
 
-    if (this.sttMode === "windows" || !this._SpeechRecognition) {
-      this.enableMicrophone().catch(() => {});
+    if (this._useDirectBackendCapture()) {
       await this._listenViaWindowsBackend();
-      return true;
+      return this.alwaysListen;
     }
 
     const ok = await this.enableMicrophone();
@@ -409,6 +456,7 @@ export class LyraVoiceEngine {
 
   stopAlwaysListening() {
     this.alwaysListen = false;
+    this._manualAbort = true;
     this.stopListening();
     if (!this._isSpeaking) this._setState("idle");
   }
@@ -419,17 +467,16 @@ export class LyraVoiceEngine {
       this.onError("Microphone is OFF — turn ON 'Use Microphone (Allow)' in the Voice tab.");
       return false;
     }
+    this._manualAbort = false;
     this._fatalRecError = false;
     this._recErrorCount = 0;
 
-    if (this.sttMode === "windows" || !this._SpeechRecognition) {
-      this.enableMicrophone().catch(() => {});
+    if (this._useDirectBackendCapture()) {
       return await this._listenViaWindowsBackend();
     }
 
     const ok = await this.enableMicrophone();
     if (!ok) {
-      // If WebView/Browser getUserMedia failed but Windows native STT is enabled in auto mode, still try native Windows mic!
       if (this.sttMode === "auto") return await this._listenViaWindowsBackend();
       this._setState("idle");
       return false;
@@ -444,7 +491,15 @@ export class LyraVoiceEngine {
       clearTimeout(this._restartTimer);
       this._restartTimer = null;
     }
-    this._winListening = false;
+    this._manualAbort = true;
+    if (this._winListening) {
+      this._winListening = false;
+      if (this._winAbortCtrl) {
+        try { this._winAbortCtrl.abort(); } catch {}
+        this._winAbortCtrl = null;
+      }
+      fetch("/api/voice/listen/stop", { method: "POST", keepalive: true }).catch(() => {});
+    }
     if (this._rec) {
       try {
         this._rec.onend = null;
@@ -457,7 +512,7 @@ export class LyraVoiceEngine {
 
   _startSpeechRecognition() {
     if (!this.micEnabled || this.muted || this._isSpeaking) return;
-    if (this.sttMode === "windows" || !this._SpeechRecognition || this._fatalRecError) {
+    if (this._useDirectBackendCapture() || this._fatalRecError) {
       if (this.sttMode !== "browser") {
         this._listenViaWindowsBackend();
       } else {
@@ -475,6 +530,7 @@ export class LyraVoiceEngine {
     rec.maxAlternatives = 1;
 
     let gotResult = false;
+    let lastInterim = "";
     rec.onresult = (event) => {
       if (this.muted || this._isSpeaking || !this.micEnabled) return;
       this._recErrorCount = 0;
@@ -488,11 +544,12 @@ export class LyraVoiceEngine {
         else interim += (interim ? " " : "") + t;
       }
       if (interim) {
-        gotResult = true;
+        lastInterim = interim;
         this.onTranscript(interim, false);
       }
       if (finalChunk) {
         gotResult = true;
+        lastInterim = "";
         this.onTranscript(finalChunk, true);
         if (!this.alwaysListen) this.stopListening();
         this.onFinalSpeech(finalChunk);
@@ -504,29 +561,29 @@ export class LyraVoiceEngine {
       this._recErrorCount += 1;
       if (code === "not-allowed" || code === "service-not-allowed") {
         this._fatalRecError = true;
-        this.alwaysListen = false;
         this.stopListening();
+        this._manualAbort = false;
         if (this.sttMode === "auto") {
-          this.onTranscript("Switching to Windows Native Mic...", false);
+          this.onTranscript("Switching to Direct Mic (Scribe AI)...", false);
           this._listenViaWindowsBackend();
         } else {
+          this.alwaysListen = false;
           this.onError("Microphone permission denied by browser.");
           this._setState("idle");
         }
         return;
       }
-      if (code === "network" || code === "audio-capture") {
-        // Common inside Windows WebView2 or locked virtual audio adapters: automatically use native Windows STT
+      if (code === "network" || code === "audio-capture" || (code === "no-speech" && !this.alwaysListen && this.sttMode === "auto")) {
         this._recActive = false;
         this._rec = null;
         if (this.sttMode === "auto") {
-          this._fatalRecError = true;
-          this.onTranscript("Using Windows Native Speech fallback...", false);
+          if (code === "network" || code === "audio-capture") this._fatalRecError = true;
+          this.onTranscript("Using Direct Hardware Mic (Scribe AI)...", false);
           if (code === "audio-capture") this._releaseMicStream();
           this._listenViaWindowsBackend();
         } else {
           this.alwaysListen = false;
-          this.onError(`Mic error (${code}). Try 'Check Microphone' or switch STT to Windows Native.`);
+          this.onError(`Mic error (${code}). Try 'Check Microphone' or Auto / Direct Hardware Mic mode.`);
           this._setState("idle");
         }
       }
@@ -536,6 +593,14 @@ export class LyraVoiceEngine {
       this._recActive = false;
       this._rec = null;
       if (this._winListening || this._fatalRecError) return;
+      if (!gotResult && lastInterim.trim().length >= 2 && !this._manualAbort && !this.muted && this.micEnabled) {
+        const recovered = lastInterim.trim();
+        gotResult = true;
+        lastInterim = "";
+        this.onTranscript(recovered, true);
+        this.onFinalSpeech(recovered);
+        return;
+      }
       if (this.alwaysListen && !this.muted && !this._isSpeaking && this.micEnabled && this._recErrorCount < 3) {
         this._restartTimer = setTimeout(() => this._startSpeechRecognition(), 320);
       } else if (!this._isSpeaking) {

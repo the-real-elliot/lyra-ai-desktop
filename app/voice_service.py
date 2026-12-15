@@ -9,11 +9,19 @@ Automatic Offline/Keyless Fallback: Adult female Edge Neural TTS (`en-US-AvaMult
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.wintypes as wt
+import io
 import json
+import math
 import os
+import re
+import struct
 import subprocess
+import tempfile
 import threading
 import time
+import wave
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -520,92 +528,473 @@ async def stream_neural_tts(
             yield bytes(chunk["data"])
 
 
-def check_windows_mic_status() -> dict[str, Any]:
-    """Inspect Windows microphone privacy consent, sound devices, and native recognizer readiness."""
+_CAPTURE_STOP_EVENT = threading.Event()
+_CAPTURE_LOCK = threading.Lock()
+_LAST_CAPTURE_RMS = 0.0
+_LAST_MIC_LOCK = threading.Lock()
+
+
+class _WAVEINCAPSW(ctypes.Structure):
+    _fields_ = [
+        ("wMid", wt.WORD),
+        ("wPid", wt.WORD),
+        ("vDriverVersion", wt.DWORD),
+        ("szPname", wt.WCHAR * 32),
+        ("dwFormats", wt.DWORD),
+        ("wChannels", wt.WORD),
+        ("wReserved1", wt.WORD),
+    ]
+
+
+class _WAVEFORMATEX(ctypes.Structure):
+    _fields_ = [
+        ("wFormatTag", wt.WORD),
+        ("nChannels", wt.WORD),
+        ("nSamplesPerSec", wt.DWORD),
+        ("nAvgBytesPerSec", wt.DWORD),
+        ("nBlockAlign", wt.WORD),
+        ("wBitsPerSample", wt.WORD),
+        ("cbSize", wt.WORD),
+    ]
+
+
+class _WAVEHDR(ctypes.Structure):
+    _fields_ = [
+        ("lpData", ctypes.c_char_p),
+        ("dwBufferLength", wt.DWORD),
+        ("dwBytesRecorded", wt.DWORD),
+        ("dwUser", ctypes.POINTER(wt.DWORD)),
+        ("dwFlags", wt.DWORD),
+        ("dwLoops", wt.DWORD),
+        ("lpNext", ctypes.c_void_p),
+        ("reserved", ctypes.c_void_p),
+    ]
+
+
+def list_winmm_capture_devices() -> list[dict[str, Any]]:
+    """Enumerate Windows hardware/virtual microphone recording endpoints via winmm."""
     if os.name != "nt":
-        return {"ok": True, "os_mic_allowed": True, "native_stt_ready": False, "devices": []}
+        return []
+    devices: list[dict[str, Any]] = []
+    try:
+        winmm = ctypes.windll.winmm
+        count = int(winmm.waveInGetNumDevs())
+        for idx in range(count):
+            caps = _WAVEINCAPSW()
+            if winmm.waveInGetDevCapsW(idx, ctypes.byref(caps), ctypes.sizeof(caps)) == 0:
+                devices.append(
+                    {
+                        "id": f"winmm:{idx}",
+                        "index": idx,
+                        "name": caps.szPname.strip(),
+                        "channels": int(caps.wChannels or 1),
+                    }
+                )
+    except Exception:
+        pass
+    return devices
+
+
+def resolve_winmm_device_index(device_id: str = "", device_label: str = "") -> tuple[int, str]:
+    """Match selected browser/UI microphone ID or label to the Windows WinMM device index."""
+    devs = list_winmm_capture_devices()
+    did = (device_id or "").strip()
+    if did.startswith("winmm:"):
+        try:
+            idx = int(did.split(":", 1)[1])
+            for d in devs:
+                if d["index"] == idx:
+                    return idx, d["name"]
+        except ValueError:
+            pass
+    lbl = (device_label or "").strip().lower()
+    if lbl and devs:
+        for d in devs:
+            dn = d["name"].lower()
+            if dn == lbl or dn in lbl or lbl in dn:
+                return d["index"], d["name"]
+        # Partial hardware keyword match (e.g. "fifine", "realtek", "broadcast")
+        tokens = [tok for tok in re.split(r"[\s()\-_:]+", lbl) if len(tok) >= 4 and tok not in ("microphone", "default", "audio", "device", "input")]
+        for tok in tokens:
+            for d in devs:
+                if tok in d["name"].lower():
+                    return d["index"], d["name"]
+    default_name = devs[0]["name"] if devs else "System Default Microphone"
+    return -1, default_name
+
+
+def _pcm_rms(raw_pcm: bytes) -> float:
+    if len(raw_pcm) < 4:
+        return 0.0
+    n = len(raw_pcm) // 2
+    samples = struct.unpack(f"<{n}h", raw_pcm[: n * 2])
+    return math.sqrt(sum(s * s for s in samples) / max(1, n)) / 32768.0
+
+
+def _pcm_to_wav_bytes(pcm: bytes, sample_rate: int = 16000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm)
+    return buf.getvalue()
+
+
+def _capture_pcm_chunks(device_index: int = -1, duration_sec: float = 0.45, vad: bool = False, timeout_sec: float = 8.5, max_sec: float = 13.5) -> tuple[bytes, float, bool]:
+    """Zero-startup-delay 16kHz mono PCM capture using double-buffered Windows winmm."""
+    global _LAST_CAPTURE_RMS
+    if os.name != "nt":
+        return b"", 0.0, False
+
+    winmm = ctypes.windll.winmm
+    sample_rate = 16000
+    chunk_samples = 1600  # 100ms chunks
+    chunk_bytes = chunk_samples * 2
+    wfx = _WAVEFORMATEX(1, 1, sample_rate, sample_rate * 2, 2, 16, 0)
+    hwi = ctypes.c_void_p()
+    rc = winmm.waveInOpen(ctypes.byref(hwi), device_index & 0xFFFFFFFF, ctypes.byref(wfx), 0, 0, 0)
+    if rc != 0 and device_index != -1:
+        rc = winmm.waveInOpen(ctypes.byref(hwi), (-1) & 0xFFFFFFFF, ctypes.byref(wfx), 0, 0, 0)
+    if rc != 0:
+        raise RuntimeError(f"Could not open Windows microphone (winmm error {rc})")
+
+    buffers = [(ctypes.c_char * chunk_bytes)(), (ctypes.c_char * chunk_bytes)()]
+    headers = [_WAVEHDR(), _WAVEHDR()]
+    for i in range(2):
+        headers[i].lpData = ctypes.cast(buffers[i], ctypes.c_char_p)
+        headers[i].dwBufferLength = chunk_bytes
+        winmm.waveInPrepareHeader(hwi, ctypes.byref(headers[i]), ctypes.sizeof(_WAVEHDR))
+        winmm.waveInAddBuffer(hwi, ctypes.byref(headers[i]), ctypes.sizeof(_WAVEHDR))
+
+    winmm.waveInStart(hwi)
+    collected: list[bytes] = []
+    pre_roll: list[bytes] = []
+    soft_frames: list[tuple[float, bytes]] = []
+    noise_samples: list[float] = []
+    speech_started = False
+    silent_after = 0
+    max_rms = 0.0
+    cancelled = False
+    started_at = time.monotonic()
+
+    try:
+        cur = 0
+        while True:
+            if _CAPTURE_STOP_EVENT.is_set():
+                cancelled = True
+                break
+            hdr = headers[cur]
+            wait_start = time.monotonic()
+            while (hdr.dwFlags & 0x01) == 0:  # WHDR_DONE
+                if _CAPTURE_STOP_EVENT.is_set():
+                    cancelled = True
+                    break
+                if time.monotonic() - wait_start > 1.2:
+                    break
+                time.sleep(0.015)
+            if cancelled:
+                break
+
+            recorded = int(hdr.dwBytesRecorded or 0)
+            chunk = bytes(buffers[cur][:recorded]) if recorded > 0 else b""
+            hdr.dwFlags &= ~0x01
+            hdr.dwBytesRecorded = 0
+            winmm.waveInAddBuffer(hwi, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR))
+            cur = 1 - cur
+
+            elapsed = time.monotonic() - started_at
+            if chunk:
+                rms = _pcm_rms(chunk)
+                max_rms = max(max_rms, rms)
+                with _LAST_MIC_LOCK:
+                    _LAST_CAPTURE_RMS = rms
+
+                if not vad:
+                    collected.append(chunk)
+                    if elapsed >= duration_sec:
+                        break
+                else:
+                    if len(noise_samples) < 2:
+                        noise_samples.append(rms)
+                    noise_floor = sum(noise_samples) / max(1, len(noise_samples))
+                    thresh = max(0.0095, min(0.048, noise_floor * 2.15))
+                    if not speech_started:
+                        pre_roll.append(chunk)
+                        if len(pre_roll) > 4:
+                            pre_roll.pop(0)
+                        soft_frames.append((rms, chunk))
+                        if len(soft_frames) > 120:
+                            soft_frames.pop(0)
+                        if rms >= thresh:
+                            speech_started = True
+                            collected.extend(pre_roll)
+                            soft_frames.clear()
+                            silent_after = 0
+                        elif elapsed >= timeout_sec:
+                            # Soft speech fallback: keep captured audio span around any subtle voice
+                            active_idxs = [i for i, (r_val, _) in enumerate(soft_frames) if r_val >= 0.0055]
+                            if active_idxs:
+                                lo = max(0, active_idxs[0] - 3)
+                                hi = min(len(soft_frames), active_idxs[-1] + 4)
+                                collected.extend(c for _, c in soft_frames[lo:hi])
+                            break
+                    else:
+                        collected.append(chunk)
+                        if rms < max(0.006, thresh * 0.72):
+                            silent_after += 1
+                            if silent_after >= 10:  # ~1.0s silence after speech
+                                break
+                        else:
+                            silent_after = 0
+                        if elapsed >= max_sec:
+                            break
+            elif elapsed >= (duration_sec if not vad else timeout_sec):
+                break
+    finally:
+        try:
+            winmm.waveInReset(hwi)
+        except Exception:
+            pass
+        for i in range(2):
+            try:
+                winmm.waveInUnprepareHeader(hwi, ctypes.byref(headers[i]), ctypes.sizeof(_WAVEHDR))
+            except Exception:
+                pass
+        try:
+            winmm.waveInClose(hwi)
+        except Exception:
+            pass
+        with _LAST_MIC_LOCK:
+            _LAST_CAPTURE_RMS = 0.0
+
+    return b"".join(collected), max_rms, cancelled
+
+
+def probe_winmm_mic_rms(device_id: str = "", device_label: str = "") -> dict[str, Any]:
+    """Quick 0.4s live hardware signal test on the selected microphone."""
+    if os.name != "nt":
+        return {"ok": True, "peak_rms": 0.0, "peak_pct": 0, "device_name": "System Default"}
+    idx, name = resolve_winmm_device_index(device_id, device_label)
+    if _CAPTURE_LOCK.locked():
+        return {"ok": True, "peak_rms": round(_LAST_CAPTURE_RMS, 4), "peak_pct": min(100, round(_LAST_CAPTURE_RMS * 320)), "device_name": name}
+    with _CAPTURE_LOCK:
+        _CAPTURE_STOP_EVENT.clear()
+        try:
+            pcm, peak, _ = _capture_pcm_chunks(device_index=idx, duration_sec=0.4, vad=False)
+            return {
+                "ok": len(pcm) > 0,
+                "peak_rms": round(peak, 4),
+                "peak_pct": min(100, round(peak * 320)),
+                "device_name": name,
+                "device_index": idx,
+            }
+        except Exception as exc:
+            return {"ok": False, "peak_rms": 0.0, "peak_pct": 0, "device_name": name, "error": str(exc)}
+
+
+def _clean_stt_transcript(raw_text: str) -> str:
+    txt = (raw_text or "").strip()
+    if not txt:
+        return ""
+    # Strip pure sound descriptors like "(ambient noise)" or "[silence]" from STT
+    cleaned = re.sub(r"\s*[\(\[][^\)\]]{1,40}[\)\]]\s*", " ", txt).strip()
+    if len(cleaned) < 1:
+        return ""
+    return cleaned
+
+
+def transcribe_audio_bytes(audio_bytes: bytes, filename: str = "speech.wav", content_type: str = "audio/wav") -> dict[str, Any]:
+    """Transcribe captured microphone audio using ElevenLabs Scribe, FreeLLMAPI Whisper, or Windows SAPI WaveFile."""
+    if not audio_bytes or len(audio_bytes) < 400:
+        return {"ok": False, "text": "", "error": "Recorded audio too short."}
+
+    cfg = load_voice_config()
+    el_key = str(cfg.get("elevenlabs_api_key") or "").strip()
+    el_base = str(cfg.get("elevenlabs_base_url") or "https://api.elevenlabs.io/v1").rstrip("/")
+    errors: list[str] = []
+
+    # Tier 1: ElevenLabs Scribe v1 (fast, highly accurate across accents and casual speech)
+    if el_key:
+        try:
+            resp = httpx.post(
+                f"{el_base}/speech-to-text",
+                headers={"xi-api-key": el_key},
+                data={"model_id": "scribe_v1", "tag_audio_events": "false"},
+                files={"file": (filename, audio_bytes, content_type)},
+                timeout=httpx.Timeout(22.0, connect=8.0),
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                txt = _clean_stt_transcript(str(payload.get("text") or ""))
+                if txt:
+                    return {"ok": True, "text": txt, "provider": "elevenlabs-scribe"}
+                return {"ok": False, "text": "", "provider": "elevenlabs-scribe", "error": "No clear speech detected in audio."}
+            errors.append(f"elevenlabs:{resp.status_code}")
+        except Exception as exc:
+            errors.append(f"elevenlabs:{exc}")
+
+    # Tier 2: FreeLLMAPI OpenAI-compatible audio transcriptions
+    try:
+        from app.config import load_settings
+
+        settings = load_settings()
+        if settings.api_key:
+            fbase = str(settings.base_url or "http://127.0.0.1:31415/v1").rstrip("/")
+            resp2 = httpx.post(
+                f"{fbase}/audio/transcriptions",
+                headers={"Authorization": f"Bearer {settings.api_key}"},
+                data={"model": "whisper-1"},
+                files={"file": (filename, audio_bytes, content_type)},
+                timeout=httpx.Timeout(18.0, connect=6.0),
+            )
+            if resp2.status_code == 200:
+                txt2 = _clean_stt_transcript(str(resp2.json().get("text") or ""))
+                if txt2:
+                    return {"ok": True, "text": txt2, "provider": "whisper"}
+    except Exception as exc:
+        errors.append(f"whisper:{exc}")
+
+    # Tier 3: Offline Windows System.Speech WaveFile fallback (zero cloud requirement)
+    if os.name == "nt" and filename.lower().endswith(".wav"):
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+                tf.write(audio_bytes)
+                tmp_path = tf.name
+            ps_path = tmp_path.replace("'", "''")
+            ps = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$out = @{ ok = $false; text = ''; error = '' }; "
+                "try { "
+                "  $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine; "
+                "  $rec.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); "
+                f"  $rec.SetInputToWaveFile('{ps_path}'); "
+                "  $res = $rec.Recognize(); "
+                "  $rec.Dispose(); "
+                "  if ($res -and $res.Text) { $out.ok = $true; $out.text = $res.Text } "
+                "} catch { $out.error = $_.Exception.Message } "
+                "$out | ConvertTo-Json -Compress"
+            )
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps],
+                capture_output=True,
+                text=True,
+                timeout=14,
+                creationflags=_win_no_window_flags(),
+            )
+            raw = (proc.stdout or "").strip()
+            if raw:
+                parsed = json.loads(raw)
+                txt3 = _clean_stt_transcript(str(parsed.get("text") or ""))
+                if parsed.get("ok") and txt3:
+                    return {"ok": True, "text": txt3, "provider": "windows-speech"}
+        except Exception as exc:
+            errors.append(f"sapi:{exc}")
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except Exception:
+                    pass
+
+    return {"ok": False, "text": "", "error": "No speech recognized (" + (", ".join(errors) or "silence") + ")."}
+
+
+def stop_windows_listening() -> dict[str, Any]:
+    """Immediately stop active Windows WinMM microphone capture."""
+    _CAPTURE_STOP_EVENT.set()
+    return {"ok": True}
+
+
+def check_windows_mic_status(probe: bool = False, device_id: str = "", device_label: str = "") -> dict[str, Any]:
+    """Inspect Windows microphone privacy consent, WinMM recording devices, STT readiness & optional live RMS probe."""
+    cfg = load_voice_config()
+    has_scribe = bool((cfg.get("elevenlabs_api_key") or "").strip())
+    capture_devs = list_winmm_capture_devices()
+    out: dict[str, Any] = {
+        "ok": True,
+        "os_mic_allowed": os.name != "nt",
+        "privacy_value": "Allow",
+        "native_stt_ready": has_scribe or (os.name == "nt"),
+        "scribe_ready": has_scribe,
+        "recognizer": "ElevenLabs Scribe + WinMM" if has_scribe else "MS-1033-80-DESK",
+        "devices": [d["name"] for d in capture_devs],
+        "capture_devices": capture_devs,
+        "error": "",
+    }
+    if os.name != "nt":
+        return out
 
     ps = (
-        "$out = @{ os_mic_allowed = $true; privacy_value = 'Allow'; native_stt_ready = $false; "
-        "recognizer = ''; devices = @(); error = '' }; "
+        "$val = 'Allow'; "
         "try { "
         "  $hkcu = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone'; "
         "  if (Test-Path $hkcu) { "
         "    $v = (Get-ItemProperty -Path $hkcu -Name Value -ErrorAction SilentlyContinue).Value; "
-        "    if ($v) { $out.privacy_value = $v; if ($v -ne 'Allow') { $out.os_mic_allowed = $false } } "
+        "    if ($v) { $val = $v } "
         "  } "
         "} catch {} "
-        "try { "
-        "  $devs = Get-CimInstance Win32_SoundDevice -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'OK' } | Select-Object -ExpandProperty Name; "
-        "  if ($devs) { $out.devices = @($devs) } "
-        "} catch {} "
-        "try { "
-        "  Add-Type -AssemblyName System.Speech; "
-        "  $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine; "
-        "  $out.recognizer = $rec.RecognizerInfo.Name; "
-        "  $rec.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); "
-        "  $rec.SetInputToDefaultAudioDevice(); "
-        "  $out.native_stt_ready = $true; "
-        "  $rec.Dispose(); "
-        "} catch { $out.error = $_.Exception.Message } "
-        "$out | ConvertTo-Json -Compress -Depth 3"
+        "$val"
     )
     try:
         res = subprocess.run(
             ["powershell", "-NoProfile", "-Command", ps],
             capture_output=True,
             text=True,
-            timeout=8,
+            timeout=5,
             creationflags=_win_no_window_flags(),
         )
-        raw = (res.stdout or "").strip()
-        if raw:
-            parsed = json.loads(raw)
-            parsed["ok"] = True
-            return parsed
+        pv = (res.stdout or "").strip() or "Allow"
+        out["privacy_value"] = pv
+        out["os_mic_allowed"] = pv.lower() == "allow"
     except Exception as exc:
-        return {"ok": False, "os_mic_allowed": True, "native_stt_ready": False, "error": str(exc)}
-    return {"ok": True, "os_mic_allowed": True, "native_stt_ready": False}
+        out["os_mic_allowed"] = True
+        out["error"] = str(exc)
+
+    if probe:
+        p_res = probe_winmm_mic_rms(device_id=device_id, device_label=device_label)
+        out["probe"] = p_res
+        out["peak_rms"] = p_res.get("peak_rms", 0.0)
+        out["peak_pct"] = p_res.get("peak_pct", 0)
+        out["active_device"] = p_res.get("device_name", "")
+    return out
 
 
-def listen_windows_once(timeout_sec: int = 8) -> dict[str, Any]:
-    """Recognize one spoken utterance using Windows native System.Speech.Recognition."""
+def listen_windows_once(timeout_sec: int = 8, device_id: str = "", device_label: str = "") -> dict[str, Any]:
+    """Capture one natural spoken utterance from the selected Windows mic and transcribe accurately."""
     if os.name != "nt":
-        return {"ok": False, "error": "Windows native speech recognition is only available on Windows."}
-    sec = max(3, min(20, int(timeout_sec or 8)))
-    ps = (
-        "Add-Type -AssemblyName System.Speech; "
-        "$out = @{ ok = $false; text = ''; confidence = 0; provider = 'windows-speech'; error = '' }; "
-        "try { "
-        "  $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine; "
-        "  $rec.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); "
-        "  $rec.SetInputToDefaultAudioDevice(); "
-        f"  $rec.InitialSilenceTimeout = [TimeSpan]::FromSeconds({sec}); "
-        "  $rec.EndSilenceTimeout = [TimeSpan]::FromSeconds(1.1); "
-        f"  $res = $rec.Recognize([TimeSpan]::FromSeconds({sec + 2})); "
-        "  $rec.Dispose(); "
-        "  if ($res -and $res.Text) { "
-        "    $out.ok = $true; $out.text = $res.Text; $out.confidence = [math]::Round($res.Confidence, 3); "
-        "  } else { "
-        "    $out.error = 'No speech heard from default Windows microphone.'; "
-        "  } "
-        "} catch { $out.error = $_.Exception.Message } "
-        "$out | ConvertTo-Json -Compress"
-    )
-    try:
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps],
-            capture_output=True,
-            text=True,
-            timeout=sec + 8,
-            creationflags=_win_no_window_flags(),
-        )
-        raw = (proc.stdout or "").strip()
-        if raw:
-            return json.loads(raw)
-        return {"ok": False, "error": (proc.stderr or "Speech recognition returned no output.").strip()[:220]}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": "Direct Windows capture is only available on Windows."}
+    sec = max(3, min(18, int(timeout_sec or 8)))
+    idx, dev_name = resolve_winmm_device_index(device_id, device_label)
+
+    with _CAPTURE_LOCK:
+        _CAPTURE_STOP_EVENT.clear()
+        try:
+            pcm, max_rms, cancelled = _capture_pcm_chunks(device_index=idx, vad=True, timeout_sec=float(sec), max_sec=13.5)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "device_name": dev_name}
+
+    if cancelled:
+        return {"ok": False, "cancelled": True, "text": "", "error": "Stopped listening.", "device_name": dev_name}
+
+    if not pcm or max_rms < 0.0025:
+        pct = min(100, round(max_rms * 320))
+        return {
+            "ok": False,
+            "text": "",
+            "peak_rms": round(max_rms, 4),
+            "peak_pct": pct,
+            "device_name": dev_name,
+            "error": f"No speech heard on {dev_name} (peak {pct}%). Speak closer or switch Microphone Input Device.",
+        }
+
+    wav_bytes = _pcm_to_wav_bytes(pcm, sample_rate=16000)
+    res = transcribe_audio_bytes(wav_bytes, filename="mic_capture.wav", content_type="audio/wav")
+    res["peak_rms"] = round(max_rms, 4)
+    res["peak_pct"] = min(100, round(max_rms * 320))
+    res["device_name"] = dev_name
+    return res
 
 
 def open_windows_mic_privacy() -> dict[str, Any]:

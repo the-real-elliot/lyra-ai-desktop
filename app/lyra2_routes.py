@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import threading
 from pathlib import Path
@@ -42,7 +43,9 @@ from app.voice_service import (
     open_windows_mic_privacy,
     public_voice_config,
     save_voice_config,
+    stop_windows_listening,
     stream_neural_tts,
+    transcribe_audio_bytes,
 )
 
 
@@ -148,6 +151,14 @@ class UIPrefsPatch(BaseModel):
 
 class ListenOnceReq(BaseModel):
     timeout_sec: int = 8
+    device_id: str = ""
+    device_label: str = ""
+
+
+class TranscribeB64Req(BaseModel):
+    audio_b64: str
+    mime_type: str = "audio/webm"
+    filename: str = "speech.webm"
 
 
 @router.get("/api/voice/catalog")
@@ -175,14 +186,33 @@ async def api_save_voice_config(req: VoiceConfigPatch) -> dict[str, Any]:
 
 
 @router.get("/api/voice/mic-status")
-async def api_voice_mic_status() -> dict[str, Any]:
-    return await asyncio.to_thread(check_windows_mic_status)
+async def api_voice_mic_status(probe: bool = Query(default=False), device_id: str = "", device_label: str = "") -> dict[str, Any]:
+    return await asyncio.to_thread(check_windows_mic_status, probe, device_id, device_label)
 
 
 @router.post("/api/voice/listen")
 async def api_voice_listen(req: ListenOnceReq | None = None) -> dict[str, Any]:
     sec = req.timeout_sec if req else 8
-    return await asyncio.to_thread(listen_windows_once, sec)
+    did = req.device_id if req else ""
+    dlbl = req.device_label if req else ""
+    return await asyncio.to_thread(listen_windows_once, sec, did, dlbl)
+
+
+@router.post("/api/voice/listen/stop")
+async def api_voice_listen_stop() -> dict[str, Any]:
+    return await asyncio.to_thread(stop_windows_listening)
+
+
+@router.post("/api/voice/transcribe")
+async def api_voice_transcribe(req: TranscribeB64Req) -> dict[str, Any]:
+    raw_b64 = (req.audio_b64 or "").split(",")[-1].strip()
+    if not raw_b64:
+        raise HTTPException(status_code=400, detail="Missing audio_b64 payload.")
+    try:
+        raw_bytes = base64.b64decode(raw_b64)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid base64 audio payload.")
+    return await asyncio.to_thread(transcribe_audio_bytes, raw_bytes, req.filename or "speech.webm", req.mime_type or "audio/webm")
 
 
 @router.post("/api/voice/open-mic-settings")

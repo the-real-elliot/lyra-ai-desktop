@@ -151,6 +151,38 @@ class DesktopBridge:
         return None
 
 
+def _hook_webview_mic_permission(win) -> None:
+    """Attach official Edge WebView2 PermissionRequested handler for local 127.0.0.1 microphone prompts."""
+    try:
+        from System import Action  # type: ignore
+        from Microsoft.Web.WebView2.Core import CoreWebView2PermissionKind, CoreWebView2PermissionState  # type: ignore
+        from app.lyra2_routes import load_ui_prefs
+
+        native = getattr(win, "native", None)
+        if not native:
+            return
+        for _ in range(40):
+            wv = getattr(native, "webview", None)
+            core = getattr(wv, "CoreWebView2", None) if wv else None
+            if core is not None:
+                def _attach() -> None:
+                    def _on_perm(_sender, args) -> None:
+                        try:
+                            if args.PermissionKind == CoreWebView2PermissionKind.Microphone and str(args.Uri).startswith("http://127.0.0.1:"):
+                                allow = bool(load_ui_prefs().get("mic_enabled", True))
+                                args.State = CoreWebView2PermissionState.Allow if allow else CoreWebView2PermissionState.Deny
+                        except Exception:
+                            pass
+
+                    core.PermissionRequested += _on_perm
+
+                wv.Invoke(Action(_attach))
+                return
+            time.sleep(0.1)
+    except Exception:
+        pass
+
+
 def main() -> None:
     runtime = resolve_runtime_args()
     mode = runtime.mode
@@ -220,7 +252,7 @@ def main() -> None:
             background_color="#060608",
         )
         bridge.attach(win)
-        webview.start(debug=False)
+        webview.start(_hook_webview_mic_permission, win, debug=False)
     except Exception as exc:
         print(f"Native WebView2 unavailable ({exc}), opening browser...")
         _open_url_in_browser(url)
