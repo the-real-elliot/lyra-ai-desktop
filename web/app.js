@@ -1123,6 +1123,31 @@ function bindInstallerButtons() {
     toast("Downloading Install_LYRA_AI.bat...");
   });
 
+  $("#btnUpdateGithub")?.addEventListener("click", async () => {
+    const btn = $("#btnUpdateGithub");
+    btn.disabled = true;
+    btn.textContent = "Checking GitHub...";
+    try {
+      const info = await apiJson("/api/install/check-update");
+      if (!info.ok) {
+        toast(`Update check failed: ${info.error || "offline"}`);
+        return;
+      }
+      const promptMsg = info.update_available
+        ? `LYRA ${info.latest_tag} (${info.setup_size_mb} MB) is available (current v${info.current_version}). Download and run LYRA_Setup.exe updater now?`
+        : `You have LYRA v${info.current_version} (latest on GitHub: ${info.latest_tag}). Re-download & repair via LYRA_Setup.exe?`;
+      if (!confirm(promptMsg)) return;
+      btn.textContent = "Downloading Update...";
+      const res = await apiJson("/api/install/update", { method: "POST" });
+      toast(res.ok ? `Launching ${res.target_tag} updater...` : `Update error: ${res.error}`);
+    } catch (e) {
+      toast(`Update error: ${e.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Check / Update from GitHub";
+    }
+  });
+
   $("#btnSaveInstallerDesktop")?.addEventListener("click", async () => {
     try {
       const res = await apiJson("/api/install/export-bat", { method: "POST" });

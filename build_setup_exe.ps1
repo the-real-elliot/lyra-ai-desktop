@@ -38,7 +38,28 @@ $inst = Join-Path $env:LOCALAPPDATA "Programs\LYRA"
 $desk = [Environment]::GetFolderPath("Desktop")
 $prog = Join-Path ([Environment]::GetFolderPath("Programs")) "LYRA"
 New-Item -ItemType Directory -Force -Path $inst | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $inst "data") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $inst "workspace") | Out-Null
 New-Item -ItemType Directory -Force -Path $prog | Out-Null
+
+# Migrate older installed settings safely without wiping user API keys
+$cfgFile = Join-Path $inst "data\settings.json"
+if (Test-Path $cfgFile) {
+    try {
+        $cfg = Get-Content $cfgFile -Raw | ConvertFrom-Json
+        $changed = $false
+        $ws = [string]($cfg.workspace)
+        if (-not $ws -or ($ws -match "\\Users\\([^\\]+)\\" -and $Matches[1].ToLower() -ne $env:USERNAME.ToLower())) {
+            $cfg.workspace = "./workspace"
+            $changed = $true
+        }
+        if ($cfg.max_steps -eq 25) { $cfg.max_steps = 0; $changed = $true }
+        if ($cfg.max_tokens -lt 16384) { $cfg.max_tokens = 16384; $changed = $true }
+        if ($changed) {
+            Set-Content -Path $cfgFile -Value ($cfg | ConvertTo-Json -Depth 10) -Encoding UTF8
+        }
+    } catch {}
+}
 
 $deskLnk = Join-Path $desk "LYRA.lnk"
 $progLnk = Join-Path $prog "LYRA.lnk"
@@ -50,7 +71,7 @@ foreach ($p in @($deskLnk, $progLnk)) {
     $s = $wsh.CreateShortcut($p)
     $s.TargetPath = $target
     $s.WorkingDirectory = $inst
-    $s.Description = "LYRA Desktop AI OS (FreeLLMAPI Connected)"
+    $s.Description = "LYRA Desktop AI OS (v2.1.0)"
     $s.Save()
 }
 
@@ -72,7 +93,7 @@ $rk = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LYRA_AI_Desktop
 New-Item -Path $rk -Force | Out-Null
 Set-ItemProperty -Path $rk -Name "DisplayName" -Value "LYRA - Autonomous Desktop AI"
 Set-ItemProperty -Path $rk -Name "Publisher" -Value "LYRA AI"
-Set-ItemProperty -Path $rk -Name "DisplayVersion" -Value "2.0.0"
+Set-ItemProperty -Path $rk -Name "DisplayVersion" -Value "2.1.0"
 Set-ItemProperty -Path $rk -Name "InstallLocation" -Value $inst
 Set-ItemProperty -Path $rk -Name "UninstallString" -Value "`"$unBat`""
 '@
@@ -84,19 +105,18 @@ setlocal EnableExtensions
 set "SRC=%~dp0"
 set "INST=%LOCALAPPDATA%\Programs\LYRA"
 echo =================================================
-echo   LYRA Desktop AI + FreeLLMAPI Setup
+echo   LYRA Desktop AI - Setup and In-Place Updater
 echo =================================================
 if not exist "%INST%\data" mkdir "%INST%\data"
 
-echo [1/4] Installing LYRA executable...
+echo [1/4] Installing / Updating LYRA executable...
+taskkill /f /im Lyra.exe >nul 2>&1
+timeout /t 1 /nobreak >nul
 copy /y "%SRC%Lyra.exe" "%INST%\Lyra.exe" >nul
 if errorlevel 1 (
-    if not exist "%INST%\Lyra.exe" (
-        echo [ERR] Could not write %INST%\Lyra.exe
-        pause
-        exit /b 1
-    )
-    echo [*] Existing Lyra.exe is running; keeping binary and updating settings and shortcuts.
+    echo [ERR] Could not write %INST%\Lyra.exe
+    pause
+    exit /b 1
 )
 
 echo [2/4] Installing FreeLLMAPI config and voice profile...

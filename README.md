@@ -4,25 +4,27 @@
 
 ---
 
-## Install LYRA on Windows (Choose One)
+## Install or Update LYRA on Windows (Choose One)
 
-> Every installer automatically configures LYRA inside **your own** Windows profile directory (`%LOCALAPPDATA%\Programs\LYRA`), creates a **`LYRA`** Desktop shortcut + Start Menu entry, and sets up FreeLLMAPI automatically.
+> Every installer works for **both fresh installs and in-place upgrades** (automatically migrating legacy paths/settings inside **your own** `%LOCALAPPDATA%\Programs\LYRA` folder without deleting saved API keys or workspaces).
 
-### Method 1 — 1-Click `LYRA_Setup.exe` (Fastest · No Python Needed)
+### Method 1 — 1-Click `LYRA_Setup.exe` (Fastest · Fresh Install or Update)
 
-1. **Download [`LYRA_Setup.exe` (v2.0.0)](https://github.com/the-real-elliot/lyra-ai-desktop/releases/latest/download/LYRA_Setup.exe)** from [GitHub Releases](https://github.com/the-real-elliot/lyra-ai-desktop/releases).
-2. **Double-click `LYRA_Setup.exe`** — installs `Lyra.exe` into `%LOCALAPPDATA%\Programs\LYRA`, sets up FreeLLMAPI automatically, creates **`LYRA.lnk`** on your Desktop & Start Menu, and opens LYRA.
-3. Open **Settings** inside LYRA and enter your **FreeLLMAPI key** (plus optional **ElevenLabs API key** — free offline feminine neural voices work out of the box).
+1. **Download [`LYRA_Setup.exe` (v2.1.0)](https://github.com/the-real-elliot/lyra-ai-desktop/releases/latest/download/LYRA_Setup.exe)** from [GitHub Releases](https://github.com/the-real-elliot/lyra-ai-desktop/releases).
+2. **Double-click `LYRA_Setup.exe`** — automatically updates any running `Lyra.exe` or installs fresh into `%LOCALAPPDATA%\Programs\LYRA`, sets up FreeLLMAPI automatically, preserves your existing API keys while migrating old paths, creates **`LYRA.lnk`** on your Desktop & Start Menu, and opens LYRA.
+3. On a fresh install, open **Settings** inside LYRA and enter your **FreeLLMAPI key** (plus optional **ElevenLabs API key** — free offline feminine neural voices work out of the box).
 
 ---
 
-### Method 2 — One-Line PowerShell Install
+### Method 2 — One-Line PowerShell Install or Update Old Cloned Folder
 
-Open PowerShell on any Windows 10/11 PC and paste:
+Open PowerShell on any Windows 10/11 PC (or inside an existing older `lyra-ai-desktop` folder) and paste:
 
 ```powershell
 irm https://raw.githubusercontent.com/the-real-elliot/lyra-ai-desktop/main/install.ps1 | iex
 ```
+
+*(When run inside an existing `lyra-ai-desktop` folder, it automatically updates all source files and `.bat` launchers from `main` while preserving your `data/`, `.env`, `.venv/`, and `workspace/`.)*
 
 ---
 

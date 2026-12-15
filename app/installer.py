@@ -8,7 +8,9 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from app.config import BASE_DIR, RESOURCE_DIR
+import httpx
+
+from app.config import APP_VERSION, BASE_DIR, RESOURCE_DIR
 
 
 REPO_URL = "https://github.com/the-real-elliot/lyra-ai-desktop"
@@ -136,7 +138,9 @@ $LaunchArgs = ""
 
 $BundledExe = if ($LocalSrc) { Join-Path $LocalSrc "dist\Lyra.exe" } else { Join-Path $BatDir "Lyra.exe" }
 if ($BundledExe -and (Test-Path $BundledExe)) {
-    Write-Host "[1/4] Installing standalone Lyra.exe to $InstallDir..." -ForegroundColor Cyan
+    Write-Host "[1/4] Installing / Updating standalone Lyra.exe in $InstallDir..." -ForegroundColor Cyan
+    taskkill /f /im Lyra.exe 2>$null | Out-Null
+    Start-Sleep -Milliseconds 700
     Copy-Item -Path $BundledExe -Destination (Join-Path $InstallDir "Lyra.exe") -Force
     $DataDir = Join-Path $InstallDir "data"
     New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
@@ -174,7 +178,9 @@ if ($BundledExe -and (Test-Path $BundledExe)) {
     $Inner = Get-ChildItem -Path $ExtractTmp -Directory | Select-Object -First 1
     if (Test-Path $AppSrc) {
         Get-ChildItem -Path $Inner.FullName | ForEach-Object {
-            Copy-Item -Path $_.FullName -Destination (Join-Path $AppSrc $_.Name) -Recurse -Force
+            if ($_.Name -notin @("data", ".env", ".venv", "workspace")) {
+                Copy-Item -Path $_.FullName -Destination (Join-Path $AppSrc $_.Name) -Recurse -Force
+            }
         }
     } else {
         Move-Item -Path $Inner.FullName -Destination $AppSrc
@@ -442,7 +448,7 @@ def install_on_windows(
             f"New-Item -Path 'Registry::{UNINSTALL_REG_PATH}' -Force | Out-Null; "
             f"Set-ItemProperty -Path 'Registry::{UNINSTALL_REG_PATH}' -Name 'DisplayName' -Value 'LYRA — Autonomous Desktop AI'; "
             f"Set-ItemProperty -Path 'Registry::{UNINSTALL_REG_PATH}' -Name 'Publisher' -Value 'LYRA AI'; "
-            f"Set-ItemProperty -Path 'Registry::{UNINSTALL_REG_PATH}' -Name 'DisplayVersion' -Value '2.0.0'; "
+            f"Set-ItemProperty -Path 'Registry::{UNINSTALL_REG_PATH}' -Name 'DisplayVersion' -Value '{APP_VERSION}'; "
             f"Set-ItemProperty -Path 'Registry::{UNINSTALL_REG_PATH}' -Name 'InstallLocation' -Value {_ps_quote(str(install_dir))}; "
             f"Set-ItemProperty -Path 'Registry::{UNINSTALL_REG_PATH}' -Name 'UninstallString' -Value {_ps_quote(str(uninstall_bat))}"
         )
@@ -504,3 +510,71 @@ def uninstall_from_windows(
     if (install_dir / "Uninstall_LYRA.bat").exists():
         (install_dir / "Uninstall_LYRA.bat").unlink(missing_ok=True)
     return {"ok": True, "removed_desktop_shortcut": str(desktop_lnk)}
+
+
+def _ver_tuple(tag: str) -> tuple[int, ...]:
+    nums = []
+    for part in tag.lstrip("vV").split("."):
+        try:
+            nums.append(int(part))
+        except ValueError:
+            nums.append(0)
+    return tuple(nums)
+
+
+def check_github_update(repo: str = "the-real-elliot/lyra-ai-desktop") -> dict[str, Any]:
+    """Query GitHub latest release cleanly without blocking offline launches."""
+    url = f"https://api.github.com/repos/{repo}/releases/latest"
+    try:
+        resp = httpx.get(url, headers={"Accept": "application/vnd.github+json"}, timeout=8.0)
+        if resp.status_code != 200:
+            return {"ok": False, "current_version": APP_VERSION, "error": f"HTTP {resp.status_code}"}
+        data = resp.json()
+        tag = str(data.get("tag_name") or "").strip()
+        assets = data.get("assets") or []
+        setup_asset = next((a for a in assets if str(a.get("name", "")).lower().endswith(".exe")), None)
+        dl_url = setup_asset.get("browser_download_url", "") if setup_asset else ""
+        size_mb = round((setup_asset.get("size", 0) or 0) / (1024 * 1024), 1) if setup_asset else 0.0
+        has_newer = bool(tag and _ver_tuple(tag) > _ver_tuple(APP_VERSION))
+        return {
+            "ok": True,
+            "current_version": APP_VERSION,
+            "latest_tag": tag,
+            "latest_version": tag.lstrip("vV"),
+            "update_available": has_newer,
+            "download_url": dl_url,
+            "setup_size_mb": size_mb,
+            "release_url": data.get("html_url", f"https://github.com/{repo}/releases/latest"),
+        }
+    except Exception as exc:
+        return {"ok": False, "current_version": APP_VERSION, "error": str(exc)}
+
+
+def launch_github_updater(repo: str = "the-real-elliot/lyra-ai-desktop") -> dict[str, Any]:
+    """Download latest secret-free LYRA_Setup.exe from GitHub and spawn detached in-place update."""
+    import tempfile
+
+    info = check_github_update(repo=repo)
+    dl_url = str(info.get("download_url") or f"https://github.com/{repo}/releases/latest/download/LYRA_Setup.exe")
+    tmp_exe = Path(tempfile.gettempdir()) / "LYRA_Setup_Update.exe"
+    try:
+        with httpx.stream("GET", dl_url, follow_redirects=True, timeout=httpx.Timeout(120.0, connect=15.0)) as r:
+            r.raise_for_status()
+            with tmp_exe.open("wb") as f:
+                for chunk in r.iter_bytes(65536):
+                    if chunk:
+                        f.write(chunk)
+        if not tmp_exe.exists() or tmp_exe.stat().st_size < 1_000_000:
+            return {"ok": False, "error": "Downloaded setup.exe looks incomplete."}
+        subprocess.Popen(
+            ["cmd.exe", "/c", "start", "", str(tmp_exe)],
+            creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+        )
+        return {
+            "ok": True,
+            "installer_path": str(tmp_exe),
+            "bytes": tmp_exe.stat().st_size,
+            "target_tag": info.get("latest_tag") or "latest",
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}

@@ -47,9 +47,11 @@ from app.gmail_service import (
     start_oauth_connect,
 )
 from app.installer import (
+    check_github_update,
     export_installer_to_desktop,
     get_install_status,
     install_on_windows,
+    launch_github_updater,
     sync_installer_file,
     uninstall_from_windows,
 )
@@ -846,6 +848,18 @@ async def api_download_installer_bat():
 async def api_uninstall_pc() -> dict[str, Any]:
     res = await asyncio.to_thread(uninstall_from_windows)
     log_audit("user", "uninstall_pc", "LYRA.lnk", "ok")
+    return res
+
+
+@app.get("/api/install/check-update")
+async def api_check_update() -> dict[str, Any]:
+    return await asyncio.to_thread(check_github_update)
+
+
+@app.post("/api/install/update")
+async def api_run_github_update() -> dict[str, Any]:
+    res = await asyncio.to_thread(launch_github_updater)
+    log_audit("user", "github_update", str(res.get("target_tag", "latest")), "ok" if res.get("ok") else "failed")
     return res
 
 

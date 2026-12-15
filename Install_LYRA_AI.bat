@@ -61,7 +61,9 @@ $LaunchArgs = ""
 
 $BundledExe = if ($LocalSrc) { Join-Path $LocalSrc "dist\Lyra.exe" } else { Join-Path $BatDir "Lyra.exe" }
 if ($BundledExe -and (Test-Path $BundledExe)) {
-    Write-Host "[1/4] Installing standalone Lyra.exe to $InstallDir..." -ForegroundColor Cyan
+    Write-Host "[1/4] Installing / Updating standalone Lyra.exe in $InstallDir..." -ForegroundColor Cyan
+    taskkill /f /im Lyra.exe 2>$null | Out-Null
+    Start-Sleep -Milliseconds 700
     Copy-Item -Path $BundledExe -Destination (Join-Path $InstallDir "Lyra.exe") -Force
     $DataDir = Join-Path $InstallDir "data"
     New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
@@ -99,7 +101,9 @@ if ($BundledExe -and (Test-Path $BundledExe)) {
     $Inner = Get-ChildItem -Path $ExtractTmp -Directory | Select-Object -First 1
     if (Test-Path $AppSrc) {
         Get-ChildItem -Path $Inner.FullName | ForEach-Object {
-            Copy-Item -Path $_.FullName -Destination (Join-Path $AppSrc $_.Name) -Recurse -Force
+            if ($_.Name -notin @("data", ".env", ".venv", "workspace")) {
+                Copy-Item -Path $_.FullName -Destination (Join-Path $AppSrc $_.Name) -Recurse -Force
+            }
         }
     } else {
         Move-Item -Path $Inner.FullName -Destination $AppSrc

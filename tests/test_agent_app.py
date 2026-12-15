@@ -648,9 +648,12 @@ def test_pc_installer_and_single_file_bundle() -> None:
 
 
 def test_portable_user_paths_connections_and_window_controls() -> None:
-    from app.config import sanitize_workspace_path
+    from app.config import APP_VERSION, sanitize_workspace_path
+    from app.installer import _ver_tuple
     from app.skills import load_skills, select_skills_for_prompt
     from launch_desktop import DesktopBridge
+
+    assert _ver_tuple("v2.1.0") > _ver_tuple("v2.0.0") and APP_VERSION == "2.1.0"
 
     # Foreign user profile directories must be remapped dynamically to current user's workspace
     remapped = sanitize_workspace_path("C:\\Users\\some_other_person\\AppData\\Local\\Programs\\LYRA\\workspace")
@@ -699,6 +702,9 @@ def test_portable_user_paths_connections_and_window_controls() -> None:
         assert r_conn.status_code == 200
         conns = r_conn.json().get("connections", {})
         assert {"freellmapi", "elevenlabs", "gmail", "browser", "windows_desktop"}.issubset(conns.keys())
+        assert "btnUpdateGithub" in html
+        setup_ps_txt = (ROOT / "build_setup_exe.ps1").read_text(encoding="utf-8")
+        assert "taskkill /f /im Lyra.exe" in setup_ps_txt and "Migrate older installed settings" in setup_ps_txt
 
 
 if __name__ == "__main__":
