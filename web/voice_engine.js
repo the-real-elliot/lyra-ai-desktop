@@ -58,6 +58,9 @@ export class LyraVoiceEngine {
     this._manualAbort = false;
     this._winListening = false;
     this._winAbortCtrl = null;
+    this._mediaRecorder = null;
+    this._browserListening = false;
+    this._browserAbortCtrl = null;
     this._restartTimer = null;
 
     if ("speechSynthesis" in window && window.speechSynthesis) {
@@ -201,8 +204,7 @@ export class LyraVoiceEngine {
       return false;
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      this.onError("Browser microphone API requires localhost or HTTPS.");
-      this.onMicStatus({ state: "unavailable", label: "Unavailable" });
+      this.onMicStatus({ state: "unavailable", label: "Use localhost or HTTPS for browser mic" });
       return false;
     }
     if (this._micStream) {
@@ -211,22 +213,30 @@ export class LyraVoiceEngine {
       this._releaseMicStream();
     }
 
-    const baseConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
+    const baseConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
     const useExact = this.micDeviceId && !this.micDeviceId.startsWith("winmm:");
-    const preferred = useExact
-      ? { audio: { ...baseConstraints, deviceId: { exact: this.micDeviceId } } }
-      : { audio: baseConstraints };
+    const attempts = useExact
+      ? [
+          { audio: { ...baseConstraints, deviceId: { exact: this.micDeviceId } } },
+          { audio: { ...baseConstraints, deviceId: { ideal: this.micDeviceId } } },
+          { audio: baseConstraints },
+          { audio: true },
+        ]
+      : [{ audio: baseConstraints }, { audio: true }];
 
     try {
-      try {
-        this._micStream = await navigator.mediaDevices.getUserMedia(preferred);
-      } catch (firstErr) {
-        if (useExact) {
-          this._micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        } else {
-          throw firstErr;
+      let stream = null;
+      let lastErr = null;
+      for (const constraints of attempts) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (err) {
+          lastErr = err;
         }
       }
+      if (!stream) throw lastErr || new Error("Microphone access unavailable.");
+      this._micStream = stream;
 
       const track = this._micStream.getAudioTracks()[0];
       this._lastMicLabel = track?.label || "Default Microphone";
@@ -345,14 +355,193 @@ export class LyraVoiceEngine {
     };
   }
 
+  _isRemoteClient() {
+    const h = (window.location.hostname || "").toLowerCase();
+    return Boolean(h && h !== "127.0.0.1" && h !== "localhost" && h !== "[::1]");
+  }
+
   _useDirectBackendCapture() {
     if (this.sttMode === "windows") return true;
     if (this.sttMode === "browser") return false;
     // Desktop WebView2 (Lyra.exe) lacks Google WebSpeech cloud servers; direct WinMM + Scribe has 0ms lag
     if (Boolean(window.pywebview?.api)) return true;
+    if (!this._isRemoteClient() && this.micDeviceId && this.micDeviceId.startsWith("winmm:")) return true;
     if (!this._SpeechRecognition) return true;
-    if (this.micDeviceId && this.micDeviceId.startsWith("winmm:")) return true;
     return false;
+  }
+
+  _blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Audio encoding error"));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async _listenViaBrowserRecorder() {
+    if (!this.micEnabled || this._browserListening || this.muted || this._isSpeaking) return false;
+    const capOk = await this.enableMicrophone();
+    if (!capOk || !this._micStream || typeof MediaRecorder === "undefined") {
+      if (!this._isRemoteClient() && this.sttMode !== "browser") {
+        return await this._listenViaWindowsBackend();
+      }
+      this._setState("idle");
+      return false;
+    }
+
+    this._manualAbort = false;
+    this._browserListening = true;
+    const devLabel = this.micDeviceLabel || this._lastMicLabel || "Device Microphone";
+    this._setState("listening", devLabel);
+    this.onTranscript(`Listening (${devLabel})... speak clearly.`, false);
+
+    const mimeCandidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus", "audio/ogg"];
+    let chosenMime = "";
+    for (const m of mimeCandidates) {
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) {
+        chosenMime = m;
+        break;
+      }
+    }
+
+    let rec;
+    try {
+      rec = chosenMime ? new MediaRecorder(this._micStream, { mimeType: chosenMime }) : new MediaRecorder(this._micStream);
+    } catch {
+      this._browserListening = false;
+      if (!this._isRemoteClient()) return await this._listenViaWindowsBackend();
+      this._setState("idle");
+      return false;
+    }
+    this._mediaRecorder = rec;
+
+    const chunks = [];
+    let speechStarted = false;
+    let maxRms = 0;
+    let silentTicks = 0;
+    const noiseSamples = [];
+    const startedAt = performance.now();
+
+    const audioBlob = await new Promise((resolve) => {
+      let stopped = false;
+      const finishStop = () => {
+        if (stopped) return;
+        stopped = true;
+        clearInterval(vadTimer);
+        if (rec.state !== "inactive") {
+          try { rec.stop(); } catch {}
+        }
+      };
+
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+      rec.onstop = () => {
+        clearInterval(vadTimer);
+        resolve(new Blob(chunks, { type: rec.mimeType || chosenMime || "audio/webm" }));
+      };
+
+      const vadTimer = setInterval(() => {
+        if (this._manualAbort || this.muted || !this.micEnabled || !this._browserListening) {
+          finishStop();
+          return;
+        }
+        const rms = this._lastMicRms || 0;
+        if (rms > maxRms) maxRms = rms;
+        if (noiseSamples.length < 3) noiseSamples.push(rms);
+        const floor = noiseSamples.reduce((a, b) => a + b, 0) / Math.max(1, noiseSamples.length);
+        const thresh = Math.max(0.011, Math.min(0.055, floor * 2.15));
+        const elapsed = performance.now() - startedAt;
+
+        if (!speechStarted) {
+          if (rms >= thresh) {
+            speechStarted = true;
+            silentTicks = 0;
+          } else if (elapsed > 7500) {
+            finishStop();
+          }
+        } else {
+          if (rms < Math.max(0.007, thresh * 0.72)) {
+            silentTicks += 1;
+            if (silentTicks >= 11) finishStop();
+          } else {
+            silentTicks = 0;
+          }
+          if (elapsed > 12500) finishStop();
+        }
+      }, 90);
+
+      try {
+        rec.start(160);
+      } catch {
+        clearInterval(vadTimer);
+        resolve(null);
+      }
+    });
+
+    this._mediaRecorder = null;
+    this._browserListening = false;
+    if (this._manualAbort || !audioBlob || audioBlob.size < 450 || maxRms < 0.004) {
+      if (!this._manualAbort && !this._isSpeaking) {
+        this.onTranscript("No speech heard — tap Mic and speak clearly.", false);
+        if (this.alwaysListen && !this.muted && this.micEnabled) {
+          this._restartTimer = setTimeout(() => this._listenViaBrowserRecorder(), 380);
+          return false;
+        }
+        this._setState("idle");
+      }
+      return false;
+    }
+
+    try {
+      const dataUrl = await this._blobToBase64(audioBlob);
+      const mime = audioBlob.type || "audio/webm";
+      const ext = mime.includes("mp4") ? "mp4" : mime.includes("ogg") ? "ogg" : mime.includes("wav") ? "wav" : "webm";
+      const ac = new AbortController();
+      this._browserAbortCtrl = ac;
+      const res = await fetch("/api/voice/transcribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: ac.signal,
+        body: JSON.stringify({ audio_b64: dataUrl, mime_type: mime, filename: `browser_mic.${ext}` }),
+      });
+      this._browserAbortCtrl = null;
+      const data = await res.json().catch(() => ({}));
+      if (data.ok && data.text) {
+        this.onTranscript(data.text, true);
+        this.onFinalSpeech(data.text);
+        if (this.alwaysListen && !this.muted && this.micEnabled && !this._manualAbort) {
+          this._restartTimer = setTimeout(() => this._listenViaBrowserRecorder(), 350);
+        } else if (!this._isSpeaking) {
+          this._setState("idle");
+        }
+        return true;
+      }
+      this.onTranscript(data.error || "No clear speech detected.", false);
+      if (this.alwaysListen && !this.muted && this.micEnabled && !this._manualAbort) {
+        this._restartTimer = setTimeout(() => this._listenViaBrowserRecorder(), 420);
+      } else if (!this._isSpeaking) {
+        this._setState("idle");
+      }
+      return false;
+    } catch (err) {
+      this._browserAbortCtrl = null;
+      if (err?.name !== "AbortError" && !this._manualAbort) {
+        this.onError(`Mic upload error: ${err?.message || err}`);
+      }
+      if (!this._isSpeaking) this._setState("idle");
+      return false;
+    }
+  }
+
+  async _listenAutoFallback() {
+    if (this.sttMode === "windows") return await this._listenViaWindowsBackend();
+    if (Boolean(window.pywebview?.api)) return await this._listenViaWindowsBackend();
+    if (this._isRemoteClient() || (this.micDeviceId && !this.micDeviceId.startsWith("winmm:"))) {
+      return await this._listenViaBrowserRecorder();
+    }
+    return await this._listenViaWindowsBackend();
   }
 
   async _listenViaWindowsBackend() {
@@ -435,14 +624,14 @@ export class LyraVoiceEngine {
     this._recErrorCount = 0;
 
     if (this._useDirectBackendCapture()) {
-      await this._listenViaWindowsBackend();
+      await this._listenAutoFallback();
       return this.alwaysListen;
     }
 
     const ok = await this.enableMicrophone();
     if (!ok) {
       if (this.sttMode === "auto") {
-        await this._listenViaWindowsBackend();
+        await this._listenAutoFallback();
         return this.alwaysListen;
       }
       this.alwaysListen = false;
@@ -472,12 +661,12 @@ export class LyraVoiceEngine {
     this._recErrorCount = 0;
 
     if (this._useDirectBackendCapture()) {
-      return await this._listenViaWindowsBackend();
+      return await this._listenAutoFallback();
     }
 
     const ok = await this.enableMicrophone();
     if (!ok) {
-      if (this.sttMode === "auto") return await this._listenViaWindowsBackend();
+      if (this.sttMode === "auto") return await this._listenAutoFallback();
       this._setState("idle");
       return false;
     }
@@ -492,6 +681,17 @@ export class LyraVoiceEngine {
       this._restartTimer = null;
     }
     this._manualAbort = true;
+    if (this._browserListening) {
+      this._browserListening = false;
+      if (this._mediaRecorder && this._mediaRecorder.state !== "inactive") {
+        try { this._mediaRecorder.stop(); } catch {}
+      }
+      this._mediaRecorder = null;
+      if (this._browserAbortCtrl) {
+        try { this._browserAbortCtrl.abort(); } catch {}
+        this._browserAbortCtrl = null;
+      }
+    }
     if (this._winListening) {
       this._winListening = false;
       if (this._winAbortCtrl) {
@@ -514,7 +714,7 @@ export class LyraVoiceEngine {
     if (!this.micEnabled || this.muted || this._isSpeaking) return;
     if (this._useDirectBackendCapture() || this._fatalRecError) {
       if (this.sttMode !== "browser") {
-        this._listenViaWindowsBackend();
+        this._listenAutoFallback();
       } else {
         this.onError("Browser SpeechRecognition unavailable here.");
         this._setState("idle");
@@ -565,7 +765,7 @@ export class LyraVoiceEngine {
         this._manualAbort = false;
         if (this.sttMode === "auto") {
           this.onTranscript("Switching to Direct Mic (Scribe AI)...", false);
-          this._listenViaWindowsBackend();
+          this._listenAutoFallback();
         } else {
           this.alwaysListen = false;
           this.onError("Microphone permission denied by browser.");
@@ -580,7 +780,7 @@ export class LyraVoiceEngine {
           if (code === "network" || code === "audio-capture") this._fatalRecError = true;
           this.onTranscript("Using Direct Hardware Mic (Scribe AI)...", false);
           if (code === "audio-capture") this._releaseMicStream();
-          this._listenViaWindowsBackend();
+          this._listenAutoFallback();
         } else {
           this.alwaysListen = false;
           this.onError(`Mic error (${code}). Try 'Check Microphone' or Auto / Direct Hardware Mic mode.`);
@@ -592,7 +792,7 @@ export class LyraVoiceEngine {
     rec.onend = () => {
       this._recActive = false;
       this._rec = null;
-      if (this._winListening || this._fatalRecError) return;
+      if (this._winListening || this._browserListening || this._fatalRecError) return;
       if (!gotResult && lastInterim.trim().length >= 2 && !this._manualAbort && !this.muted && this.micEnabled) {
         const recovered = lastInterim.trim();
         gotResult = true;
@@ -616,7 +816,7 @@ export class LyraVoiceEngine {
     } catch {
       this._recActive = false;
       if (this.sttMode !== "browser") {
-        this._listenViaWindowsBackend();
+        this._listenAutoFallback();
       } else {
         this._setState("idle");
       }

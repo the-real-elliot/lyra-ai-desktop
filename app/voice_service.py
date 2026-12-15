@@ -647,23 +647,55 @@ def _pcm_to_wav_bytes(pcm: bytes, sample_rate: int = 16000) -> bytes:
     return buf.getvalue()
 
 
-def _capture_pcm_chunks(device_index: int = -1, duration_sec: float = 0.45, vad: bool = False, timeout_sec: float = 8.5, max_sec: float = 13.5) -> tuple[bytes, float, bool]:
-    """Zero-startup-delay 16kHz mono PCM capture using double-buffered Windows winmm."""
+def _downmix_stereo_to_mono(raw_pcm: bytes) -> bytes:
+    n = len(raw_pcm) // 4
+    if n <= 0:
+        return raw_pcm
+    frames = struct.unpack(f"<{n * 2}h", raw_pcm[: n * 4])
+    mono = [(frames[i] + frames[i + 1]) // 2 for i in range(0, n * 2, 2)]
+    return struct.pack(f"<{n}h", *mono)
+
+
+def _boost_low_gain_pcm(raw_pcm: bytes) -> bytes:
+    """Normalize quiet laptop/headset microphone audio safely before speech recognition."""
+    n = len(raw_pcm) // 2
+    if n < 2:
+        return raw_pcm
+    samples = struct.unpack(f"<{n}h", raw_pcm[: n * 2])
+    peak = max(abs(s) for s in samples)
+    if 65 <= peak < 7200:
+        gain = min(12.0, 21000.0 / float(peak))
+        boosted = [max(-32768, min(32767, int(s * gain))) for s in samples]
+        return struct.pack(f"<{n}h", *boosted)
+    return raw_pcm
+
+
+def _open_winmm_stream(winmm: Any, device_index: int) -> tuple[ctypes.c_void_p, int, int]:
+    """Try common sample-rate/channel combinations across headsets, USB mics, and Realtek codecs."""
+    candidates_idx = [device_index] + ([-1] if device_index != -1 else [])
+    formats = ((16000, 1), (44100, 1), (48000, 2), (48000, 1), (16000, 2))
+    last_rc = -1
+    for idx in candidates_idx:
+        for sr, ch in formats:
+            wfx = _WAVEFORMATEX(1, ch, sr, sr * ch * 2, ch * 2, 16, 0)
+            hwi = ctypes.c_void_p()
+            rc = winmm.waveInOpen(ctypes.byref(hwi), idx & 0xFFFFFFFF, ctypes.byref(wfx), 0, 0, 0)
+            if rc == 0:
+                return hwi, sr, ch
+            last_rc = rc
+    raise RuntimeError(f"Could not open Windows microphone across standard audio formats (winmm error {last_rc})")
+
+
+def _capture_pcm_chunks(device_index: int = -1, duration_sec: float = 0.45, vad: bool = False, timeout_sec: float = 8.5, max_sec: float = 13.5) -> tuple[bytes, int, float, bool]:
+    """Zero-startup-delay mono PCM capture using double-buffered Windows winmm."""
     global _LAST_CAPTURE_RMS
     if os.name != "nt":
-        return b"", 0.0, False
+        return b"", 16000, 0.0, False
 
     winmm = ctypes.windll.winmm
-    sample_rate = 16000
-    chunk_samples = 1600  # 100ms chunks
-    chunk_bytes = chunk_samples * 2
-    wfx = _WAVEFORMATEX(1, 1, sample_rate, sample_rate * 2, 2, 16, 0)
-    hwi = ctypes.c_void_p()
-    rc = winmm.waveInOpen(ctypes.byref(hwi), device_index & 0xFFFFFFFF, ctypes.byref(wfx), 0, 0, 0)
-    if rc != 0 and device_index != -1:
-        rc = winmm.waveInOpen(ctypes.byref(hwi), (-1) & 0xFFFFFFFF, ctypes.byref(wfx), 0, 0, 0)
-    if rc != 0:
-        raise RuntimeError(f"Could not open Windows microphone (winmm error {rc})")
+    hwi, sample_rate, channels = _open_winmm_stream(winmm, device_index)
+    chunk_samples = max(400, int(sample_rate * 0.1))  # 100ms chunks
+    chunk_bytes = chunk_samples * channels * 2
 
     buffers = [(ctypes.c_char * chunk_bytes)(), (ctypes.c_char * chunk_bytes)()]
     headers = [_WAVEHDR(), _WAVEHDR()]
@@ -704,6 +736,8 @@ def _capture_pcm_chunks(device_index: int = -1, duration_sec: float = 0.45, vad:
 
             recorded = int(hdr.dwBytesRecorded or 0)
             chunk = bytes(buffers[cur][:recorded]) if recorded > 0 else b""
+            if chunk and channels == 2:
+                chunk = _downmix_stereo_to_mono(chunk)
             hdr.dwFlags &= ~0x01
             hdr.dwBytesRecorded = 0
             winmm.waveInAddBuffer(hwi, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR))
@@ -774,11 +808,11 @@ def _capture_pcm_chunks(device_index: int = -1, duration_sec: float = 0.45, vad:
         with _LAST_MIC_LOCK:
             _LAST_CAPTURE_RMS = 0.0
 
-    return b"".join(collected), max_rms, cancelled
+    return b"".join(collected), sample_rate, max_rms, cancelled
 
 
 def probe_winmm_mic_rms(device_id: str = "", device_label: str = "") -> dict[str, Any]:
-    """Quick 0.4s live hardware signal test on the selected microphone."""
+    """Quick 0.4s live hardware signal test on the selected microphone (scans non-virtual devices if default is silent)."""
     if os.name != "nt":
         return {"ok": True, "peak_rms": 0.0, "peak_pct": 0, "device_name": "System Default"}
     idx, name = resolve_winmm_device_index(device_id, device_label)
@@ -787,12 +821,27 @@ def probe_winmm_mic_rms(device_id: str = "", device_label: str = "") -> dict[str
     with _CAPTURE_LOCK:
         _CAPTURE_STOP_EVENT.clear()
         try:
-            pcm, peak, _ = _capture_pcm_chunks(device_index=idx, duration_sec=0.4, vad=False)
+            pcm, _sr, peak, _ = _capture_pcm_chunks(device_index=idx, duration_sec=0.4, vad=False)
+            suggested = ""
+            if idx == -1 and peak < 0.0005:
+                virtual_skip = ("iriun", "virtual", "stereo mix", "vb-audio", "cable")
+                for d in list_winmm_capture_devices():
+                    if any(v in d["name"].lower() for v in virtual_skip):
+                        continue
+                    try:
+                        p2, _, pk2, _ = _capture_pcm_chunks(device_index=d["index"], duration_sec=0.25, vad=False)
+                        if p2 and pk2 > peak:
+                            peak = pk2
+                            suggested = d["name"]
+                            if pk2 >= 0.001:
+                                break
+                    except Exception:
+                        continue
             return {
                 "ok": len(pcm) > 0,
                 "peak_rms": round(peak, 4),
                 "peak_pct": min(100, round(peak * 320)),
-                "device_name": name,
+                "device_name": suggested or name,
                 "device_index": idx,
             }
         except Exception as exc:
@@ -977,14 +1026,14 @@ def listen_windows_once(timeout_sec: int = 8, device_id: str = "", device_label:
     with _CAPTURE_LOCK:
         _CAPTURE_STOP_EVENT.clear()
         try:
-            pcm, max_rms, cancelled = _capture_pcm_chunks(device_index=idx, vad=True, timeout_sec=float(sec), max_sec=13.5)
+            pcm, used_sr, max_rms, cancelled = _capture_pcm_chunks(device_index=idx, vad=True, timeout_sec=float(sec), max_sec=13.5)
         except Exception as exc:
             return {"ok": False, "error": str(exc), "device_name": dev_name}
 
     if cancelled:
         return {"ok": False, "cancelled": True, "text": "", "error": "Stopped listening.", "device_name": dev_name}
 
-    if not pcm or max_rms < 0.0025:
+    if not pcm or max_rms < 0.0020:
         pct = min(100, round(max_rms * 320))
         return {
             "ok": False,
@@ -995,7 +1044,7 @@ def listen_windows_once(timeout_sec: int = 8, device_id: str = "", device_label:
             "error": f"No speech heard on {dev_name} (peak {pct}%). Speak closer or switch Microphone Input Device.",
         }
 
-    wav_bytes = _pcm_to_wav_bytes(pcm, sample_rate=16000)
+    wav_bytes = _pcm_to_wav_bytes(_boost_low_gain_pcm(pcm), sample_rate=used_sr)
     res = transcribe_audio_bytes(wav_bytes, filename="mic_capture.wav", content_type="audio/wav")
     res["peak_rms"] = round(max_rms, 4)
     res["peak_pct"] = min(100, round(max_rms * 320))
