@@ -653,7 +653,8 @@ export class LyraVoiceEngine {
 
     if (this.alwaysListen && !this.muted && this.micEnabled) {
       this._setState("listening");
-      this._startSpeechRecognition();
+      if (this._restartTimer) clearTimeout(this._restartTimer);
+      this._restartTimer = setTimeout(() => this._startSpeechRecognition(), 340);
     } else {
       this._setState("idle");
     }
@@ -730,20 +731,33 @@ export class LyraVoiceEngine {
       this._audioEl.volume = 1.0;
 
       await new Promise((resolve, reject) => {
-        const done = () => {
+        let settled = false;
+        const finish = (err = null) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(guard);
           this._audioEl.onended = null;
           this._audioEl.onerror = null;
-          resolve();
+          if (err) reject(err);
+          else resolve();
         };
-        this._audioEl.onended = done;
-        this._audioEl.onerror = () => reject(new Error("Audio decode error"));
+        const safetyMs = Math.max(10000, Math.min(45000, clean.length * 180));
+        const guard = setTimeout(() => finish(), safetyMs);
+        this._audioEl.onended = () => finish();
+        this._audioEl.onerror = () => finish(new Error("Audio decode error"));
         const p = this._audioEl.play();
-        if (p && typeof p.catch === "function") p.catch(reject);
+        if (p && typeof p.catch === "function") p.catch((e) => finish(e));
       });
 
       if (seq === this._utteranceSeq) this._finishSpeech();
     } catch (err) {
-      if (abortCtrl.signal.aborted || seq !== this._utteranceSeq) return;
+      if (abortCtrl.signal.aborted || seq !== this._utteranceSeq) {
+        if (seq === this._utteranceSeq) {
+          this._isSpeaking = false;
+          this._setState("idle");
+        }
+        return;
+      }
       await this._speakWebFallback(clean, seq);
     }
   }
@@ -754,13 +768,22 @@ export class LyraVoiceEngine {
       try {
         const utter = new SpeechSynthesisUtterance(text);
         const voices = window.speechSynthesis.getVoices();
-        const fem = voices.find((v) => /zira|aria|jenny|ava|female|samantha/i.test(v.name));
+        const fem = voices.find((v) => /zira|aria|jenny|ava|laura|female|samantha/i.test(v.name));
         if (fem) utter.voice = fem;
         utter.rate = Math.max(0.85, Math.min(1.2, this.voiceRate));
         utter.pitch = 1.04;
         await new Promise((resolve) => {
-          utter.onend = resolve;
-          utter.onerror = resolve;
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(guard);
+            resolve();
+          };
+          const safetyMs = Math.max(7000, Math.min(35000, text.length * 160));
+          const guard = setTimeout(() => finish(), safetyMs);
+          utter.onend = finish;
+          utter.onerror = finish;
           window.speechSynthesis.speak(utter);
         });
         if (seq === this._utteranceSeq) this._finishSpeech();
@@ -780,7 +803,8 @@ export class LyraVoiceEngine {
     this.onPlaybackEnd();
     if (this.alwaysListen && !this.muted && this.micEnabled) {
       this._setState("listening");
-      this._startSpeechRecognition();
+      if (this._restartTimer) clearTimeout(this._restartTimer);
+      this._restartTimer = setTimeout(() => this._startSpeechRecognition(), 350);
     } else {
       this._setState("idle");
     }

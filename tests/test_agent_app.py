@@ -795,6 +795,28 @@ def test_portable_user_paths_connections_and_window_controls() -> None:
         assert tools_src.count("creationflags=win_no_window_flags()") >= 5
         assert "creationflags=win_no_window_flags()" in srv_src and "creationflags=win_no_window_flags()" in desk_src
 
+        # Clear 401 key guidance, Laura girl free-tier fallback & non-deadlocking TTS guards
+        agent_src = (ROOT / "app" / "agent.py").read_text(encoding="utf-8")
+        vs_src = (ROOT / "app" / "voice_service.py").read_text(encoding="utf-8")
+        assert "Settings -> Update API Key" in agent_src
+        assert 'ELEVENLABS_PREMADE_FEMALE_FALLBACK = "FGY2WhTYpPnrIDTdsKH5"' in vs_src
+        assert "safetyMs" in vjs and "SpeechSynthesisUtterance" in vjs
+
+        # Configurable User Name in Settings & Personality Identity Prompt
+        assert "setUserName" in html and "setUserName" in ajs
+        assert 'if not exist "%INST%\\data\\settings.json"' in setup_ps_txt
+        from app.personality import build_personality_block, load_personality, save_personality
+        orig_p = load_personality()
+        try:
+            save_personality({"user_name": "TestUser"})
+            blk = build_personality_block()
+            assert "TestUser" in blk and "NEVER invent" in blk
+            save_personality({"user_name": ""})
+            blk_empty = build_personality_block()
+            assert "No user name is configured yet" in blk_empty and "Armaan" not in blk_empty
+        finally:
+            save_personality({"user_name": orig_p.get("user_name", "")})
+
 
 if __name__ == "__main__":
     print("1/11 Testing HTTP endpoints & API key masking...", flush=True)

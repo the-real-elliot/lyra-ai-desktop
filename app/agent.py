@@ -414,7 +414,13 @@ async def _call_llm_resilient(
                 last_err = f"API error {code}: {err}"
                 continue
 
-            last_err = f"API error {code}: {err}"
+            if code in {401, 403}:
+                last_err = (
+                    f"FreeLLMAPI rejected the saved API key (HTTP {code}). "
+                    "Open FreeLLMAPI Desktop, copy your active key, then go to LYRA Settings -> Update API Key -> Save."
+                )
+            else:
+                last_err = f"API error {code}: {err}"
             break
 
         if code not in RETRYABLE_STATUSES and code != 599:

@@ -148,8 +148,8 @@ echo [2/4] Installing FreeLLMAPI config, toggles and voice profile...
 copy /y "%SRC%setup_freellmapi.ps1" "%INST%\setup_freellmapi.ps1" >nul
 if exist "%SRC%Toggle Desktop App.bat" copy /y "%SRC%Toggle Desktop App.bat" "%INST%\Toggle Desktop App.bat" >nul
 if exist "%SRC%Toggle Localhost Server.bat" copy /y "%SRC%Toggle Localhost Server.bat" "%INST%\Toggle Localhost Server.bat" >nul
-if exist "%SRC%settings.json" copy /y "%SRC%settings.json" "%INST%\data\settings.json" >nul
-if exist "%SRC%voice_config.json" copy /y "%SRC%voice_config.json" "%INST%\data\voice_config.json" >nul
+if exist "%SRC%settings.json" if not exist "%INST%\data\settings.json" copy /y "%SRC%settings.json" "%INST%\data\settings.json" >nul
+if exist "%SRC%voice_config.json" if not exist "%INST%\data\voice_config.json" copy /y "%SRC%voice_config.json" "%INST%\data\voice_config.json" >nul
 if exist "%SRC%settings.example.json" if not exist "%INST%\data\settings.json" copy /y "%SRC%settings.example.json" "%INST%\data\settings.json" >nul
 if exist "%SRC%voice_config.example.json" if not exist "%INST%\data\voice_config.json" copy /y "%SRC%voice_config.example.json" "%INST%\data\voice_config.json" >nul
 

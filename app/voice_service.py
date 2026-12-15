@@ -48,7 +48,8 @@ except Exception:
     HAS_EDGE_TTS = False
 
 
-ELEVENLABS_PREMADE_FEMALE_FALLBACK = "EXAVITQu4vr4xnSDxMaL"  # Sarah (mature, warm, soft)
+ELEVENLABS_PREMADE_FEMALE_FALLBACK = "FGY2WhTYpPnrIDTdsKH5"  # Laura (bright, clear, feminine free tier)
+ELEVENLABS_PREMADE_SECONDARY_FALLBACK = "EXAVITQu4vr4xnSDxMaL"  # Sarah (soft, warm free tier)
 _LAST_VOICE_STATUS: dict[str, Any] = {
     "provider": "",
     "voice_id": "",
@@ -484,23 +485,28 @@ async def stream_neural_tts(
                 _LAST_VOICE_STATUS.update({
                     "provider": "elevenlabs-premade",
                     "voice_id": ELEVENLABS_PREMADE_FEMALE_FALLBACK,
-                    "notice": f"Voice {primary_id} requires paid plan; using ElevenLabs Sarah.",
+                    "notice": f"Voice {primary_id} requires paid plan; using ElevenLabs Laura (Free Tier).",
                 })
-                try:
-                    yielded_fb = False
-                    async for chunk in stream_elevenlabs_tts(
-                        clean,
-                        prosody=prosody,
-                        api_key=api_key,
-                        base_url=base_url,
-                        voice_id_override=ELEVENLABS_PREMADE_FEMALE_FALLBACK,
-                    ):
-                        yielded_fb = True
-                        yield chunk
-                    if yielded_fb:
-                        return
-                except Exception as fb_exc:
-                    _LAST_VOICE_STATUS["notice"] = f"ElevenLabs fallback error: {fb_exc}"
+                for fb_id in (ELEVENLABS_PREMADE_FEMALE_FALLBACK, ELEVENLABS_PREMADE_SECONDARY_FALLBACK):
+                    if fb_id == primary_id:
+                        continue
+                    try:
+                        yielded_fb = False
+                        async for chunk in stream_elevenlabs_tts(
+                            clean,
+                            prosody=prosody,
+                            api_key=api_key,
+                            base_url=base_url,
+                            voice_id_override=fb_id,
+                        ):
+                            if not yielded_fb:
+                                _LAST_VOICE_STATUS["voice_id"] = fb_id
+                            yielded_fb = True
+                            yield chunk
+                        if yielded_fb:
+                            return
+                    except Exception as fb_exc:
+                        _LAST_VOICE_STATUS["notice"] = f"ElevenLabs fallback error: {fb_exc}"
             else:
                 _LAST_VOICE_STATUS.update({"provider": "edge-tts", "voice_id": prosody["edge_voice"], "notice": msg[:180]})
             if provider_pref == "elevenlabs" and "402" not in msg:

@@ -17,6 +17,7 @@ const state = {
   lastBrowserViewport: { width: 1440, height: 900 },
   lastTelemetry: {},
   telemetryTimer: null,
+  userName: "",
 };
 
 function setCoreVisualState(nextState, audioLevel = 0) {
@@ -702,7 +703,14 @@ async function checkHealth() {
     $("#gatewayPill").classList.toggle("offline", !ok);
     const modelTotal = Array.isArray(gw.models) ? gw.models.length : h.models_count;
     const count = modelTotal ? ` · ${modelTotal}` : "";
-    $("#gatewayText").textContent = ok ? `ONLINE${count}` : "OFFLINE";
+    if (ok) {
+      $("#gatewayText").textContent = `ONLINE${count}`;
+    } else if (gw.status_code === 401 || gw.status_code === 403) {
+      $("#gatewayText").textContent = "KEY 401 · FIX SETTINGS";
+      $("#gatewayPill").onclick = () => switchView("settings");
+    } else {
+      $("#gatewayText").textContent = "OFFLINE";
+    }
     if (!ok && !voice.state?.startsWith("speaking")) setCoreVisualState("offline");
   } catch {
     $("#gatewayPill").classList.add("offline");
@@ -815,6 +823,9 @@ async function loadAllConfig() {
   refreshMicDevicesList(voice.micDeviceId).catch(() => {});
   refreshBackendMicHint().catch(() => {});
 
+  state.userName = (pers.user_name || "").trim();
+  if ($("#setUserName")) $("#setUserName").value = state.userName;
+  updateGreeting();
   if ($("#setResponseLength")) $("#setResponseLength").value = pers.response_length || "short";
   if ($("#setCustomRules")) $("#setCustomRules").value = pers.custom_rules || "";
 
@@ -840,6 +851,7 @@ async function saveAllConfig() {
   if ($("#setElApiKey").value.trim()) vPatch.elevenlabs_api_key = $("#setElApiKey").value.trim();
 
   const pPatch = {
+    user_name: ($("#setUserName")?.value || "").trim(),
     response_length: $("#setResponseLength")?.value || "short",
     custom_rules: $("#setCustomRules")?.value || "",
   };
@@ -1107,11 +1119,16 @@ function bindEvents() {
   });
 }
 
+function updateGreeting(now = new Date()) {
+  const h = now.getHours();
+  const base = h < 12 ? "Good Morning" : h < 17 ? "Good Afternoon" : "Good Evening";
+  if ($("#greetTitle")) $("#greetTitle").textContent = state.userName ? `${base}, ${state.userName}` : base;
+}
+
 function startClock() {
   const tick = () => {
     const now = new Date();
-    const h = now.getHours();
-    $("#greetTitle").textContent = h < 12 ? "Good Morning" : h < 17 ? "Good Afternoon" : "Good Evening";
+    updateGreeting(now);
     $("#topDate").textContent = now.toLocaleDateString("en-GB", { weekday: "short", day: "2-digit", month: "short", year: "numeric" }).toUpperCase();
     $("#topClock").textContent = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
   };
@@ -1211,7 +1228,7 @@ async function loadConnectionsAndSkills() {
     if (grid) {
       grid.innerHTML = "";
       const items = [
-        ["freellmapi", conns.freellmapi, conns.freellmapi?.connected ? `${conns.freellmapi.models_count} models · ${conns.freellmapi.base_url}` : `${conns.freellmapi?.base_url || "Offline"} (Click Launch FreeLLMAPI)`],
+        ["freellmapi", conns.freellmapi, conns.freellmapi?.connected ? `${conns.freellmapi.models_count} models · ${conns.freellmapi.base_url}` : (conns.freellmapi?.has_key ? `API key rejected / Offline at ${conns.freellmapi?.base_url || "31415"} (Update API Key above)` : `${conns.freellmapi?.base_url || "Offline"} (Click Launch FreeLLMAPI)`)],
         ["elevenlabs", conns.elevenlabs, `${conns.elevenlabs?.voice_name || "Default"} (${conns.elevenlabs?.model_id || "flash"})`],
         ["gmail", conns.gmail, conns.gmail?.connected ? conns.gmail.email : (conns.gmail?.has_client_secret ? "OAuth JSON loaded — connect in Notes" : "Upload OAuth JSON in Notes -> CRM & Gmail")],
         ["browser", conns.browser, conns.browser?.chromium_path ? "Chromium Inspector ready" : "Playwright fallback ready"],

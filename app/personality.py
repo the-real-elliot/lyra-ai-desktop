@@ -29,6 +29,7 @@ RESPONSE_LENGTH_GUIDANCE: dict[str, str] = {
 
 DEFAULT_PERSONALITY: dict[str, Any] = {
     "name": "LYRA",
+    "user_name": "",
     "version": "2.0",
     "mode": "companion",
     "response_length": "short",
@@ -103,6 +104,7 @@ def _normalize_personality(data: dict[str, Any]) -> dict[str, Any]:
     if merged.get("mode") not in MODE_GUIDANCE:
         merged["mode"] = "companion"
     merged["name"] = "LYRA"
+    merged["user_name"] = str(merged.get("user_name") or "").strip()[:60]
     merged["version"] = "2.0"
     voice_cfg = dict(DEFAULT_PERSONALITY["voice"])
     if isinstance(merged.get("voice"), dict):
@@ -120,7 +122,7 @@ def load_personality() -> dict[str, Any]:
             PERSONALITY_PATH.write_text(json.dumps(initial, indent=2), encoding="utf-8")
             return initial
         try:
-            raw = json.loads(PERSONALITY_PATH.read_text(encoding="utf-8"))
+            raw = json.loads(PERSONALITY_PATH.read_text(encoding="utf-8-sig"))
             return _normalize_personality(raw)
         except Exception:
             return _normalize_personality({})
@@ -150,9 +152,17 @@ def build_personality_block(mode_override: str = "", length_override: str = "") 
     forbidden = "\n".join(f"- {rule}" for rule in p.get("forbidden_behaviors", []))
     traits = ", ".join(p.get("traits", []))
     custom = (p.get("custom_rules") or "").strip()
+    user_name = (p.get("user_name") or "").strip()
+
+    user_identity_rule = (
+        f'USER IDENTITY: The user\'s configured name is "{user_name}". Address them naturally as {user_name} when appropriate, and NEVER invent or reuse any other person\'s name.'
+        if user_name
+        else "USER IDENTITY: No user name is configured yet. Address the user naturally (e.g. hey/you) and NEVER invent, guess, or reuse any random personal name from overheard speech."
+    )
 
     parts = [
         LYRA_CORE_IDENTITY,
+        user_identity_rule,
         mode_text,
         len_text,
         f"Traits: {traits}\nGuardrails:\n{forbidden}",
