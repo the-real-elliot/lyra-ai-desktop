@@ -1,7 +1,23 @@
 @echo off
+chcp 65001 >nul
 cd /d "%~dp0"
-echo Launching Lyra Autonomous Desktop OS...
-start "" ".venv\Scripts\pythonw.exe" launch_desktop.py
+echo Launching LYRA Autonomous Desktop OS...
+
+if exist "%~dp0dist\Lyra.exe" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup_freellmapi.ps1"
+    start "" "%~dp0dist\Lyra.exe"
+    exit /b 0
+)
+
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup_env.ps1"
 if errorlevel 1 (
-    ".venv\Scripts\python.exe" launch_desktop.py
+    pause
+    exit /b 1
+)
+
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup_freellmapi.ps1"
+if exist "%~dp0.venv\Scripts\pythonw.exe" (
+    start "" /d "%~dp0" "%~dp0.venv\Scripts\pythonw.exe" "%~dp0launch_desktop.py"
+) else (
+    "%~dp0.venv\Scripts\python.exe" "%~dp0launch_desktop.py"
 )

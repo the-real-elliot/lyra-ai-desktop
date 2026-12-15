@@ -4,9 +4,12 @@ set PYTHONUTF8=1
 set PYTHONIOENCODING=utf-8
 title LYRA AI Agent Terminal (FreeLLMAPI)
 cd /d "%~dp0"
-if exist ".venv\Scripts\python.exe" (
-    ".venv\Scripts\python.exe" cli_agent.py %*
-) else (
-    python cli_agent.py %*
+
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup_env.ps1"
+if errorlevel 1 (
+    pause
+    exit /b 1
 )
+
+"%~dp0.venv\Scripts\python.exe" "%~dp0cli_agent.py" %*
 pause

@@ -4,6 +4,9 @@ echo =============================================
 echo   Building Standalone Lyra.exe (PyInstaller)
 echo =============================================
 
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup_env.ps1" -SkipGateway
+if errorlevel 1 exit /b 1
+
 ".venv\Scripts\python.exe" -m PyInstaller ^
   --noconfirm ^
   --onefile ^

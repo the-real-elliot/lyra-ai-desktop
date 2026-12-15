@@ -36,6 +36,7 @@ def _find_freellmapi_exe() -> Path | None:
     candidates = list((BASE_DIR / "freellmapi-desktop").rglob("FreeLLMAPI.exe")) if (BASE_DIR / "freellmapi-desktop").exists() else []
     for p in [
         *candidates,
+        Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\LYRA\freellmapi-desktop\FreeLLMAPI.exe")),
         Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\freellmapi\FreeLLMAPI.exe")),
         Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\FreeLLMAPI\FreeLLMAPI.exe")),
         Path(os.path.expandvars(r"%ProgramFiles%\FreeLLMAPI\FreeLLMAPI.exe")),
