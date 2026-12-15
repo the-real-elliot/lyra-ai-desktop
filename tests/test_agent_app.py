@@ -775,6 +775,18 @@ def test_portable_user_paths_connections_and_window_controls() -> None:
         r_bad = client.post("/api/runtime/toggle", json={"variant": "unknown", "action": "toggle"})
         assert r_bad.status_code == 400
 
+        # Silent background execution (no flashing console windows on telemetry or tools)
+        import subprocess as _sub
+
+        assert cfg_mod.win_no_window_flags() == _sub.CREATE_NO_WINDOW
+        tasks_src = (ROOT / "app" / "tasks.py").read_text(encoding="utf-8")
+        tools_src = (ROOT / "app" / "tools.py").read_text(encoding="utf-8")
+        srv_src = (ROOT / "app" / "server.py").read_text(encoding="utf-8")
+        desk_src = (ROOT / "launch_desktop.py").read_text(encoding="utf-8")
+        assert "creationflags=win_no_window_flags()" in tasks_src
+        assert tools_src.count("creationflags=win_no_window_flags()") >= 5
+        assert "creationflags=win_no_window_flags()" in srv_src and "creationflags=win_no_window_flags()" in desk_src
+
 
 if __name__ == "__main__":
     print("1/11 Testing HTTP endpoints & API key masking...", flush=True)

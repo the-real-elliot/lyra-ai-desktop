@@ -32,7 +32,11 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [*] Starting LYRA Localhost Server on port 8766...
+echo [*] Starting LYRA Localhost Server on port 8766 (background)...
+if exist "%~dp0.venv\Scripts\pythonw.exe" (
+    start "" /d "%~dp0" "%~dp0.venv\Scripts\pythonw.exe" "%~dp0launch_desktop.py" --server
+    exit /b 0
+)
 start "LYRA Localhost Server :8766" /min cmd /c "cd /d ""%~dp0"" && set LYRA_RUNTIME_MODE=server && set LYRA_RUNTIME_PORT=8766 && ""%~dp0.venv\Scripts\python.exe"" -m uvicorn app.server:app --host 127.0.0.1 --port 8766"
 
 echo [*] Waiting for Localhost Server...

@@ -24,6 +24,7 @@ from app.config import (
     AgentSettings,
     load_settings,
     save_settings,
+    win_no_window_flags,
 )
 from app.crm import (
     analyze_public_website,
@@ -280,10 +281,12 @@ async def api_gateway_setup() -> dict[str, Any]:
     if not script.exists():
         raise HTTPException(status_code=404, detail="setup_freellmapi.ps1 not found")
     subprocess.Popen(
-        ["powershell.exe", "-NoExit", "-ExecutionPolicy", "Bypass", "-File", str(script)],
-        creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=win_no_window_flags(),
     )
-    return {"ok": True, "message": "Launched FreeLLMAPI setup script in PowerShell."}
+    return {"ok": True, "message": "FreeLLMAPI background setup started."}
 
 
 @app.get("/api/settings")
@@ -815,7 +818,9 @@ async def api_open_desktop_app(req: LaunchAppRequest) -> dict[str, Any]:
 
         webbrowser.open(target)
     else:
-        subprocess.Popen(["cmd.exe", "/c", "start", "", target], shell=False)
+        is_shell = req.target.lower().strip() in ("terminal", "powershell", "cmd")
+        flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) if is_shell else win_no_window_flags()
+        subprocess.Popen(["cmd.exe", "/c", "start", "", target], shell=False, creationflags=flags)
     log_audit("user", "open_app", req.target, "ok")
     return {"ok": True, "opened": req.target}
 
@@ -954,8 +959,10 @@ async def api_launch_freellmapi() -> dict[str, Any]:
     if not script.exists():
         raise HTTPException(status_code=404, detail="setup_freellmapi.ps1 not found")
     subprocess.Popen(
-        ["powershell.exe", "-ExecutionPolicy", "Bypass", "-File", str(script)],
-        creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=win_no_window_flags(),
     )
     log_audit("user", "launch_freellmapi", str(script), "ok")
     return {"ok": True, "message": "Launching / installing FreeLLMAPI Desktop gateway..."}

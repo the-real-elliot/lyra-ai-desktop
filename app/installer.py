@@ -619,8 +619,8 @@ def launch_github_updater(repo: str = "the-real-elliot/lyra-ai-desktop") -> dict
         if not tmp_exe.exists() or tmp_exe.stat().st_size < 1_000_000:
             return {"ok": False, "error": "Downloaded setup.exe looks incomplete."}
         subprocess.Popen(
-            ["cmd.exe", "/c", "start", "", str(tmp_exe)],
-            creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+            [str(tmp_exe)],
+            creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
         return {
             "ok": True,
@@ -695,7 +695,7 @@ def _open_server_browser(url: str) -> None:
     ):
         try:
             if cand.exists():
-                subprocess.Popen([str(cand), url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.Popen([str(cand), url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=_win_no_window())
                 return
         except Exception:
             pass
@@ -755,7 +755,7 @@ def toggle_runtime_variant(variant: str, action: str = "toggle", request_port: i
     if not cmd:
         return {"ok": False, "error": f"Could not find launcher for {v} variant."}
 
-    creation = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    creation = _win_no_window() | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=creation)
     return {
         "ok": True,

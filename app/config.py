@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,11 @@ from pydantic import BaseModel, Field
 
 APP_VERSION = "2.1.0"
 RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+
+
+def win_no_window_flags() -> int:
+    """Return CREATE_NO_WINDOW on Windows so background subprocesses never flash a terminal."""
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
 def _resolve_base_dir() -> Path:

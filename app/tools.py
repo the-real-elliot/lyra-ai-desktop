@@ -19,7 +19,7 @@ import pyautogui
 import pygetwindow as gw
 import pyperclip
 
-from app.config import LOGS_DIR, SCREENSHOTS_DIR
+from app.config import LOGS_DIR, SCREENSHOTS_DIR, win_no_window_flags
 from app.crm import (
     analyze_public_website,
     create_lead,
@@ -193,6 +193,7 @@ def tool_run_command(
         text=True,
         encoding="utf-8",
         errors="replace",
+        creationflags=win_no_window_flags(),
     )
     deadline = time.monotonic() + timeout
     while True:
@@ -233,6 +234,7 @@ def tool_start_background_app(args: dict[str, Any], workspace: str, **_: Any) ->
         stdout=log_file,
         stderr=subprocess.STDOUT,
         text=True,
+        creationflags=win_no_window_flags(),
     )
     time.sleep(1.0)
     alive = proc.poll() is None
@@ -268,7 +270,11 @@ def tool_stop_background_app(args: dict[str, Any], **_: Any) -> dict[str, Any]:
         if not item:
             return {"ok": False, "error": f"Unknown process_id: {proc_id}"}
         if item.proc.poll() is None:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(item.pid)], capture_output=True)
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(item.pid)],
+                capture_output=True,
+                creationflags=win_no_window_flags(),
+            )
         PROCESS_REGISTRY.pop(proc_id, None)
     return {"ok": True, "stopped": proc_id}
 
@@ -522,7 +528,15 @@ def tool_git_tool(args: dict[str, Any], workspace: str, **_: Any) -> dict[str, A
     else:
         return {"ok": False, "error": f"Unsupported git action: {action}"}
 
-    proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace")
+    proc = subprocess.run(
+        cmd,
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=win_no_window_flags(),
+    )
     return {
         "ok": proc.returncode == 0,
         "exit_code": proc.returncode,
@@ -617,7 +631,12 @@ def tool_notify_user(args: dict[str, Any], **_: Any) -> dict[str, Any]:
         f"$n.ShowBalloonTip(4000, '{title}', '{message}', [System.Windows.Forms.ToolTipIcon]::Info); "
         "Start-Sleep -Seconds 1; $n.Dispose()"
     )
-    subprocess.Popen(["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+    subprocess.Popen(
+        ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=win_no_window_flags(),
+    )
     return {"ok": True, "notified": True}
 
 

@@ -13,7 +13,7 @@ from typing import Any
 import psutil
 
 from app.agent import RunController
-from app.config import load_settings
+from app.config import load_settings, win_no_window_flags
 from app.db import get_conn
 from app.orchestrator import run_with_agent
 from app.sessions import create_session
@@ -175,6 +175,7 @@ def _read_gpu_percent() -> float:
             capture_output=True,
             text=True,
             timeout=1.2,
+            creationflags=win_no_window_flags(),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             first = proc.stdout.strip().splitlines()[0].strip()

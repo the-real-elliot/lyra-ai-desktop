@@ -14,7 +14,7 @@ from pathlib import Path
 
 import uvicorn
 
-from app.config import BASE_DIR, LOGS_DIR, load_settings
+from app.config import BASE_DIR, LOGS_DIR, load_settings, win_no_window_flags
 from app.server import app
 
 
@@ -38,7 +38,12 @@ def _open_url_in_browser(url: str) -> None:
     for chrome in chrome_candidates:
         try:
             if chrome.exists():
-                subprocess.Popen([str(chrome), url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.Popen(
+                    [str(chrome), url],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=win_no_window_flags(),
+                )
                 return
         except Exception:
             pass
@@ -79,7 +84,7 @@ def _ensure_freellmapi_running() -> None:
             pass
     exe = BASE_DIR / "freellmapi-desktop" / "FreeLLMAPI.exe"
     if exe.exists():
-        subprocess.Popen([str(exe)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen([str(exe)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=win_no_window_flags())
 
 
 class DesktopBridge:
